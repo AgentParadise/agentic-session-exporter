@@ -4,7 +4,7 @@ This pins APSS commit `d8924a557cfb114534f4cdb69ed1535f0eec4c8f`
 from [APSS PR #139](https://github.com/AgentParadise/agent-paradise-standards-system/pull/139),
 which is merged and reachable from APSS `main` (the crate declares 2.1.0 there).
 The lockfile resolves that public commit without local path overrides, and
-v0.6.0 is built from it: the release ships binaries and an OCI image, not a
+v0.6.0 and later are built from it: the release ships binaries and an OCI image, not a
 crates.io package. APSS 2.1 is not on crates.io yet; switching to the registry
 package once it is published is tracked in
 [#27](https://github.com/AgentParadise/agentic-session-exporter/issues/27).
