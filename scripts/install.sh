@@ -2,7 +2,7 @@
 # Install, upgrade, or remove apss-session-exporter as a per-user background
 # service: launchd on macOS, systemd --user on Linux.
 #
-#   curl -fsSL https://raw.githubusercontent.com/AgentParadise/agentic-session-exporter/v0.6.0/scripts/install.sh \
+#   curl -fsSL https://raw.githubusercontent.com/AgentParadise/agentic-session-exporter/v0.7.0/scripts/install.sh \
 #     | SESSION_STORE_URL=http://store.example:18090 SESSIONS_WRITE_TOKEN=... bash
 #
 # The release this script installs defaults to the version it shipped with, so
@@ -59,7 +59,7 @@
 #   SESSION_STORE_ORIGIN_HOST (hostname), SESSION_STORE_ORIGIN_DEPLOYMENT,
 #   SESSION_STORE_TAGS, EXPORTER_INTERVAL (300), EXPORTER_HEALTH_MAX_AGE
 #   (3 x interval), EXPORTER_STATE_FILE, EXPORTER_HEALTH_FILE, RUST_LOG (info)
-#   EXPORTER_VERSION          release to install, e.g. 0.6.0 or v0.6.0
+#   EXPORTER_VERSION          release to install, e.g. 0.7.0 or v0.7.0
 #   EXPORTER_INSTALL_DIR      where binaries go (~/.local/bin)
 #   EXPORTER_CONFIG_DIR       env file + wrapper (~/.config/seshmagic-session-store)
 #   EXPORTER_SERVICE_LABEL    launchd label / systemd unit stem
@@ -78,7 +78,7 @@ main() {
 # The token passes through variables; never trace them.
 set +x
 # Kept equal to Cargo.toml's version by scripts/install_test.sh.
-DEFAULT_VERSION="0.6.0"
+DEFAULT_VERSION="0.7.0"
 REPO="AgentParadise/agentic-session-exporter"
 # The signer identity is pinned to the exact tag requested (see verify step).
 SIGNER_WORKFLOW="https://github.com/${REPO}/.github/workflows/release.yml"
