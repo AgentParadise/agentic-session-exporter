@@ -260,6 +260,11 @@ pub fn read_antigravity(
         let Ok(row) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        // A transcript row is an object with a string `type`; a file of bare
+        // JSON values (`null`, numbers) is not a session.
+        if !row.get("type").is_some_and(Value::is_string) {
+            continue;
+        }
         any_row = true;
         if let Some(dt) = row
             .get("created_at")
@@ -672,6 +677,10 @@ mod tests {
     fn antigravity_rejects_empty_blank_id_and_non_utf8() {
         assert!(matches!(
             read_antigravity(b"\n \n{not json\n", "s", None, origin()),
+            Err(ParseError::Empty)
+        ));
+        assert!(matches!(
+            read_antigravity(b"null\n42\n{\"type\":7}\n{}\n", "s", None, origin()),
             Err(ParseError::Empty)
         ));
         assert!(matches!(

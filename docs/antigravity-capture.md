@@ -30,9 +30,11 @@ paths are candidates, at fixed depth, with no recursion:
 <root>/antigravity-ide/brain/<uuid>/.system_generated/logs/transcript_full.jsonl   (standalone IDE)
 ```
 
-The candidate must be a regular file (checked with `symlink_metadata`, so a
-symlink is never followed) and every directory on the way must be a real
-directory, not a symlink. A missing root or surface dir is not an error.
+Below the surface, `brain`, the session dir, `.system_generated`, `logs` and
+the transcript itself must each be a real directory or regular file (checked
+with `symlink_metadata`, so no symlink there is followed). The root and the
+surface dir are operator-controlled and MAY be symlinks (for example a
+dotfile-managed `~/.gemini`). A missing root or surface dir is not an error.
 
 A single root (rather than one env var per surface) makes the backfill below a
 one-variable change: point it at an extracted copy of `~/.gemini`.
@@ -192,13 +194,17 @@ duplicate, not a new row.
   today.
 - **Format drift**: agy 1.1.4 and 1.5.30 share the layout. If a future build
   moves or renames the log, discovery finds nothing and silently captures
-  nothing; the per-source discovered count in the sweep summary is the signal.
+  nothing. The sweep summary has only an aggregate count, so check AGY alone
+  with a dry run whose other sources point at empty dirs
+  (`CLAUDE_PROJECTS_ROOT=/nonexistent CODEX_SESSIONS_ROOT=/nonexistent
+  CURSOR_STATE_DB=<empty db> apss-session-exporter --dry-run`) and compare with
+  `ls ~/.gemini/*/brain | wc -l`.
 - **Large transcripts**: max observed 37.6 MB, p99 22 MB, total 400 MB on the
   Mac. Within `MAX_ENVELOPE_BYTES` (512 MiB); one transcript in memory at a time.
 - **Privacy**: transcripts contain whatever the session saw, as with every
   harness; the store sanitizes on ingest. No file outside `brain/<uuid>/
-  .system_generated/logs/transcript_full.jsonl` is opened, symlinks are not
-  followed, and `oauth_creds.json` is never in a candidate path.
+  .system_generated/logs/transcript_full.jsonl` is opened, no symlink below the
+  surface dir is followed, and `oauth_creds.json` is never in a candidate path.
 - **No cwd/repo**: AGY sessions are not filterable by repo. A follow-up could
   read the workspace from `conversations/<id>.db`; out of scope (transcripts
   only).
