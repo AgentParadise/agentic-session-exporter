@@ -2,7 +2,7 @@
 // `coverage_nightly` cfg so the coverage gate can exclude genuinely-untestable
 // arms. On stable this is a no-op, so `just qa` / release builds are unaffected.
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
-//! Capture client: discovers local Claude / Codex / Cursor transcripts and
+//! Capture client: discovers local Claude / Codex / Antigravity / Cursor transcripts and
 //! uploads SCS envelopes (raw verbatim) to the store's batch ingest endpoint.
 //!
 //! ONE exporter covers ALL sources (a lesson from the prior daemon: never run
@@ -144,6 +144,10 @@ pub fn discover_all(cfg: &Config) -> Result<Vec<Discovered>, sources::SourceErro
     let mut all = Vec::new();
     all.extend(sources::discover_claude(&cfg.claude_root, &origin)?);
     all.extend(sources::discover_codex(&cfg.codex_root, &origin)?);
+    all.extend(sources::discover_antigravity(
+        &cfg.antigravity_root,
+        &origin,
+    )?);
     if let Some(db) = &cfg.cursor_db {
         // `cursor_limit` caps a run to the newest N threads (from CURSOR_LIMIT
         // or the --cursor-limit CLI flag); None captures all.
@@ -192,6 +196,7 @@ pub fn visit_all<E>(
     };
     sources::visit_claude(&cfg.claude_root, &origin, limit, &mut stamped)?;
     sources::visit_codex(&cfg.codex_root, &origin, limit, &mut stamped)?;
+    sources::visit_antigravity(&cfg.antigravity_root, &origin, limit, &mut stamped)?;
     if let Some(db) = &cfg.cursor_db {
         let bounds = cursor::ThreadBounds {
             max_threads: CURSOR_MAX_THREADS,
@@ -241,7 +246,8 @@ fn stamp_tags(envelope: &mut SessionEnvelope, tags: &[String]) {
 /// [`Candidate`] per transcript, plus the Cursor DB connection the candidates are
 /// later loaded from (so a run opens the DB once).
 struct Scan {
-    /// Every scanned transcript, in upload order (Claude, Codex, Cursor).
+    /// Every scanned transcript, in upload order (Claude, Codex, Antigravity,
+    /// Cursor).
     candidates: Vec<Candidate>,
     cursor: Option<CursorDb>,
 }
@@ -252,6 +258,7 @@ struct Scan {
 fn scan_sources(cfg: &Config, include_cursor: bool) -> Result<Scan, sources::SourceError> {
     let mut candidates = sources::scan_claude(&cfg.claude_root)?;
     candidates.extend(sources::scan_codex(&cfg.codex_root)?);
+    candidates.extend(sources::scan_antigravity(&cfg.antigravity_root)?);
     let mut cursor = None;
     if let Some(db) = cfg.cursor_db.as_deref().filter(|_| include_cursor) {
         let conn = CursorDb::open(db)?;
@@ -1703,6 +1710,7 @@ mod tests {
             origin_environment: "laptop".into(),
             claude_root,
             codex_root: tmp.join("codex-empty"),
+            antigravity_root: tmp.join("gemini-empty"),
             cursor_db: None,
             cursor_limit: None,
             state_file: tmp.join("state.json"),
@@ -2128,6 +2136,28 @@ mod tests {
         };
         assert!(discover_all(&cfg).is_err());
 
+        // Antigravity scan fails: its `brain` dir cannot be listed.
+        let brain = tmp
+            .path()
+            .join("gemini")
+            .join("antigravity-cli")
+            .join("brain");
+        std::fs::create_dir_all(&brain).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&brain, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let cfg = Config {
+                claude_root: ok_empty.clone(),
+                codex_root: ok_empty.clone(),
+                antigravity_root: tmp.path().join("gemini"),
+                cursor_db: None,
+                ..test_config("http://unused", tmp.path())
+            };
+            let result = discover_all(&cfg);
+            std::fs::set_permissions(&brain, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(result.is_err());
+        }
+
         // Cursor scan fails (claude + codex fine, cursor_db points at a bad DB).
         let cfg = Config {
             claude_root: ok_empty.clone(),
@@ -2333,5 +2363,49 @@ mod tests {
             RunError::Health(std::io::Error::other("disk")).to_string(),
             "could not record the successful exporter sweep: disk"
         );
+    }
+
+    #[tokio::test]
+    async fn an_antigravity_transcript_is_sent_once_then_skipped_until_it_grows() {
+        const AGY: &str = "0d4f2a7e-1c3b-4e5f-8a9b-0c1d2e3f4a5b";
+        let tmp = tempfile::tempdir().unwrap();
+        let gemini = tmp.path().join("gemini");
+        let transcript = gemini
+            .join("antigravity-cli/brain")
+            .join(AGY)
+            .join(".system_generated/logs/transcript_full.jsonl");
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        let row =
+            "{\"step_index\":1,\"type\":\"USER_INPUT\",\"created_at\":\"2026-12-10T20:00:05Z\"}\n";
+        std::fs::write(&transcript, row).unwrap();
+        let url = spawn_server(vec![
+            http_response(200, b"ok"),
+            accepted(&[CLAUDE_ID, AGY]),
+            http_response(200, b"ok"),
+            http_response(200, b"ok"),
+            accepted(&[AGY]),
+        ]);
+        let cfg = Config {
+            antigravity_root: gemini,
+            ..test_config(&url, tmp.path())
+        };
+
+        let first = run(&cfg).await.unwrap();
+        assert_eq!((first.discovered, first.accepted), (2, 2));
+        assert!(first.confirmed_sessions.contains(&AGY.to_string()));
+
+        // Unchanged: nothing is read or sent.
+        let second = run(&cfg).await.unwrap();
+        assert_eq!((second.skipped_unchanged, second.uploaded), (2, 0));
+
+        // The live log grows: only it is sent again.
+        let grown = format!(
+            "{row}{}",
+            "{\"step_index\":2,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-10T20:00:09Z\"}\n"
+        );
+        std::fs::write(&transcript, grown).unwrap();
+        let third = run(&cfg).await.unwrap();
+        assert_eq!((third.skipped_unchanged, third.accepted), (1, 1));
+        assert_eq!(third.confirmed_sessions, vec![AGY.to_string()]);
     }
 }

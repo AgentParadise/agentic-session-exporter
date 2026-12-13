@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::parsers::{read_claude, read_codex, ParseError};
+use crate::parsers::{read_antigravity, read_claude, read_codex, ParseError};
 use session_capture::{Origin, SessionEnvelope};
 
 use crate::cursor::CursorDb;
@@ -237,6 +237,12 @@ fn warn_skip_codex(path: &Path, error: &ParseError) {
     tracing::warn!(path = %path.display(), %error, "skip codex transcript");
 }
 
+/// Antigravity counterpart of `warn_skip_claude`; coverage-excluded for the same reason.
+#[cfg_attr(coverage_nightly, coverage(off))]
+fn warn_skip_antigravity(path: &Path, error: &ParseError) {
+    tracing::warn!(path = %path.display(), %error, "skip antigravity transcript");
+}
+
 /// Discover Claude Code transcripts under `root` (`~/.claude/projects`).
 /// Each `<sessionUuid>.jsonl` (including nested subagent transcripts) becomes an
 /// envelope. The file stem is the native session id.
@@ -359,6 +365,12 @@ pub fn discover_cursor(
 pub enum SourceKind {
     Claude,
     Codex,
+    /// An Antigravity `transcript_full.jsonl`. The session id and the
+    /// root-relative path are fixed by where the scan found the file.
+    Antigravity {
+        session_id: String,
+        source_path: String,
+    },
     /// A Cursor thread, loaded by its composer row key from the run's open
     /// `CursorDb`.
     Cursor {
@@ -432,6 +444,148 @@ fn scan_files(
         .collect())
 }
 
+/// The Antigravity surfaces under the root (normally `~/.gemini`): the `agy`
+/// CLI and the IDE app write the same layout under different directories.
+pub const ANTIGRAVITY_SURFACES: [&str; 2] = ["antigravity-cli", "antigravity"];
+
+/// Where a session's transcript sits inside its brain directory. Only this file
+/// is read: `transcript.jsonl` is a truncated view of it, `chunks/` a byte-split
+/// copy of both, and the rest of the brain dir (scratch, uploads, media) is not
+/// transcript.
+const ANTIGRAVITY_DIRS: [&str; 2] = [".system_generated", "logs"];
+const ANTIGRAVITY_FILE: &str = "transcript_full.jsonl";
+
+/// True for a canonical hyphenated UUID, the shape of every Antigravity
+/// conversation id. Anything else under `brain/` (for example
+/// `tempmediaStorage`) is not a session.
+fn is_uuid(name: &str) -> bool {
+    name.len() == 36
+        && name.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
+/// The transcript inside one brain dir, if every component on the way is a
+/// real directory and the transcript a regular file. Nothing is followed
+/// through a symlink, so a link planted in a brain dir cannot point the
+/// exporter at a file outside it. Returns the transcript's own metadata.
+fn antigravity_transcript(session_dir: &Path) -> Option<(PathBuf, std::fs::Metadata)> {
+    let mut path = session_dir.to_path_buf();
+    for dir in ANTIGRAVITY_DIRS {
+        path.push(dir);
+        if !std::fs::symlink_metadata(&path).ok()?.is_dir() {
+            return None;
+        }
+    }
+    path.push(ANTIGRAVITY_FILE);
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    meta.is_file().then_some((path, meta))
+}
+
+/// One Antigravity session found by the scan.
+struct AgySession {
+    path: PathBuf,
+    fingerprint: String,
+    session_id: String,
+    source_path: String,
+}
+
+/// Walk both surfaces at fixed depth, in path order. Metadata only.
+fn scan_agy_sessions(root: &Path) -> Result<Vec<AgySession>, SourceError> {
+    let mut out = Vec::new();
+    for surface in ANTIGRAVITY_SURFACES {
+        let brain = root.join(surface).join("brain");
+        if !std::fs::symlink_metadata(&brain).is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
+        let entries = std::fs::read_dir(&brain).map_err(|e| SourceError::Io {
+            path: brain.display().to_string(),
+            source: e,
+        })?;
+        for (dir, file_type) in entries.filter_map(child_of) {
+            // A name that is not UTF-8 is lossily decoded and so fails the UUID
+            // check, like any other non-session entry.
+            let id = dir
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if !file_type.is_dir() || !is_uuid(&id) {
+                continue;
+            }
+            let Some((path, meta)) = antigravity_transcript(&dir) else {
+                continue;
+            };
+            let source_path = [surface, "brain", &id]
+                .into_iter()
+                .chain(ANTIGRAVITY_DIRS)
+                .chain([ANTIGRAVITY_FILE])
+                .collect::<Vec<_>>()
+                .join("/");
+            out.push(AgySession {
+                path,
+                fingerprint: fingerprint_of(&meta),
+                session_id: id,
+                source_path,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
+/// Scan Antigravity transcripts under `root` (`~/.gemini`): for each surface,
+/// `<surface>/brain/<uuid>/.system_generated/logs/transcript_full.jsonl`, at
+/// fixed depth, in path order. Metadata only; no file is read. A missing
+/// surface is skipped; a `brain` that cannot be listed is an error, as an
+/// unreadable Claude or Codex root is.
+pub fn scan_antigravity(root: &Path) -> Result<Vec<Candidate>, SourceError> {
+    Ok(scan_agy_sessions(root)?
+        .into_iter()
+        .map(|s| Candidate {
+            path: s.path,
+            fingerprint: s.fingerprint,
+            kind: SourceKind::Antigravity {
+                session_id: s.session_id,
+                source_path: s.source_path,
+            },
+        })
+        .collect())
+}
+
+/// Discover Antigravity transcripts under `root`: the collected form, as
+/// [`discover_claude`].
+pub fn discover_antigravity(root: &Path, origin: &Origin) -> Result<Vec<Discovered>, SourceError> {
+    collect(|visit| visit_antigravity(root, origin, u64::MAX, visit))
+}
+
+/// Streaming form of [`discover_antigravity`], bounded like [`visit_claude`].
+pub fn visit_antigravity<E>(
+    root: &Path,
+    origin: &Origin,
+    limit: u64,
+    visit: &mut dyn FnMut(Found) -> Result<(), E>,
+) -> Result<(), VisitError<E>> {
+    for session in scan_agy_sessions(root)? {
+        let parse = |_: &Path, bytes: &[u8]| {
+            read_antigravity(
+                bytes,
+                &session.session_id,
+                Some(session.source_path.clone()),
+                origin.clone(),
+            )
+        };
+        visit_file(
+            session.path.clone(),
+            limit,
+            &parse,
+            warn_skip_antigravity,
+            visit,
+        )?;
+    }
+    Ok(())
+}
+
 /// Scan Cursor chat threads from an open state DB, newest first, capped at the
 /// newest `limit` non-empty threads. Each maps to the same synthetic state key
 /// and `<lastUpdatedAt|createdAt>:<message_count>` fingerprint as
@@ -476,6 +630,16 @@ pub fn load(
             &candidate.path,
             warn_skip_codex,
             |bytes, stem| read_codex(bytes, codex_fallback_id(stem), origin.clone()),
+        )),
+        SourceKind::Antigravity {
+            session_id,
+            source_path,
+        } => Ok(load_file(
+            &candidate.path,
+            warn_skip_antigravity,
+            |bytes, _| {
+                read_antigravity(bytes, session_id, Some(source_path.clone()), origin.clone())
+            },
         )),
         SourceKind::Cursor { key } => {
             let Some(cursor) = cursor else {
@@ -1046,5 +1210,233 @@ mod tests {
         let no_table = CursorDb::open(&tmp.path().join("empty.vscdb")).unwrap();
         assert!(load(&broken, &origin(), Some(&no_table)).is_err());
         assert!(scan_cursor(&no_table, &db, None).is_err());
+    }
+
+    // --- Antigravity ----------------------------------------------------------
+
+    const AGY_FIXTURE: &str = include_str!("../tests/fixtures/antigravity/transcript_full.jsonl");
+    const AGY_CLI: &str = "0d4f2a7e-1c3b-4e5f-8a9b-0c1d2e3f4a5b";
+    const AGY_IDE: &str = "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b";
+
+    fn agy_logs(root: &Path, surface: &str, id: &str) -> PathBuf {
+        root.join(surface)
+            .join("brain")
+            .join(id)
+            .join(".system_generated")
+            .join("logs")
+    }
+
+    /// A real-shaped `~/.gemini`: one CLI and one IDE session, plus everything
+    /// the scan must ignore.
+    fn agy_tree(root: &Path) {
+        let cli = agy_logs(root, "antigravity-cli", AGY_CLI);
+        write(&cli.join("transcript_full.jsonl"), AGY_FIXTURE);
+        // Truncated view, byte chunks, AppleDouble sibling, and non-transcript
+        // dirs: none of them is a candidate.
+        write(&cli.join("transcript.jsonl"), AGY_FIXTURE);
+        write(
+            &cli.join("chunks/transcript_full/00000000.jsonl"),
+            AGY_FIXTURE,
+        );
+        write(&cli.join("._transcript_full.jsonl"), "x");
+        let session = root.join("antigravity-cli/brain").join(AGY_CLI);
+        write(&session.join("scratch/transcript_full.jsonl"), AGY_FIXTURE);
+        write(&session.join(".user_uploaded/a.txt"), "x");
+        write(
+            &agy_logs(root, "antigravity", AGY_IDE).join("transcript_full.jsonl"),
+            AGY_FIXTURE,
+        );
+        // Not a session: a non-UUID dir with the same layout, a session dir
+        // with no logs, a stray file in brain/, and credentials beside it.
+        write(
+            &agy_logs(root, "antigravity", "tempmediaStorage").join("transcript_full.jsonl"),
+            AGY_FIXTURE,
+        );
+        std::fs::create_dir_all(
+            root.join("antigravity-cli/brain/11111111-2222-3333-4444-555555555555/.user_uploaded"),
+        )
+        .unwrap();
+        write(&root.join("antigravity-cli/brain/notes.txt"), "x");
+        write(&root.join("oauth_creds.json"), "{}");
+    }
+
+    #[test]
+    fn antigravity_scan_finds_only_full_transcripts_of_uuid_sessions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("gemini");
+        agy_tree(&root);
+        let scanned = scan_antigravity(&root).unwrap();
+        let got: Vec<_> = scanned
+            .iter()
+            .map(|c| (c.path.clone(), c.kind.clone()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    agy_logs(&root, "antigravity", AGY_IDE).join("transcript_full.jsonl"),
+                    SourceKind::Antigravity {
+                        session_id: AGY_IDE.into(),
+                        source_path: format!(
+                            "antigravity/brain/{AGY_IDE}/.system_generated/logs/transcript_full.jsonl"
+                        ),
+                    }
+                ),
+                (
+                    agy_logs(&root, "antigravity-cli", AGY_CLI).join("transcript_full.jsonl"),
+                    SourceKind::Antigravity {
+                        session_id: AGY_CLI.into(),
+                        source_path: format!(
+                            "antigravity-cli/brain/{AGY_CLI}/.system_generated/logs/transcript_full.jsonl"
+                        ),
+                    }
+                ),
+            ]
+        );
+        let size = format!(":{}", AGY_FIXTURE.len());
+        assert!(scanned.iter().all(|c| c.fingerprint.ends_with(&size)));
+
+        // Scan then load is exactly what discovery finds, with the same
+        // fingerprints and ids.
+        assert_eq!(
+            scan_and_load(scanned, None),
+            discovered(discover_antigravity(&root, &origin()).unwrap())
+        );
+        let found = discover_antigravity(&root, &origin()).unwrap();
+        assert_eq!(found.len(), 2);
+        for d in &found {
+            let e = &d.envelope;
+            assert_eq!(e.agent, "Antigravity");
+            assert_eq!(e.raw.as_str(), Some(AGY_FIXTURE));
+            assert_eq!(e.origin.host, "test-host");
+        }
+    }
+
+    #[test]
+    fn antigravity_scan_never_follows_symlinks() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("gemini");
+        let secret = tmp.path().join("secret.jsonl");
+        write(&secret, AGY_FIXTURE);
+        let real = tmp.path().join("elsewhere");
+        write(
+            &real.join(".system_generated/logs/transcript_full.jsonl"),
+            AGY_FIXTURE,
+        );
+        // A symlinked transcript.
+        let a = agy_logs(&root, "antigravity-cli", AGY_CLI);
+        std::fs::create_dir_all(&a).unwrap();
+        symlink(&secret, a.join("transcript_full.jsonl")).unwrap();
+        // A symlinked logs dir.
+        let b = root
+            .join("antigravity-cli/brain/22222222-2222-3333-4444-555555555555/.system_generated");
+        std::fs::create_dir_all(&b).unwrap();
+        symlink(real.join(".system_generated/logs"), b.join("logs")).unwrap();
+        // A symlinked .system_generated.
+        let c = root.join("antigravity-cli/brain/33333333-2222-3333-4444-555555555555");
+        std::fs::create_dir_all(&c).unwrap();
+        symlink(real.join(".system_generated"), c.join(".system_generated")).unwrap();
+        // A symlinked session dir.
+        symlink(
+            &real,
+            root.join("antigravity-cli/brain/44444444-2222-3333-4444-555555555555"),
+        )
+        .unwrap();
+        // A symlinked brain dir.
+        let other_brain = tmp.path().join("other-brain");
+        std::fs::create_dir_all(&other_brain).unwrap();
+        symlink(&real, other_brain.join(AGY_IDE)).unwrap();
+        std::fs::create_dir_all(root.join("antigravity")).unwrap();
+        symlink(&other_brain, root.join("antigravity/brain")).unwrap();
+        assert!(scan_antigravity(&root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn antigravity_missing_root_is_empty_and_unlistable_brain_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(scan_antigravity(&tmp.path().join("absent"))
+            .unwrap()
+            .is_empty());
+        // `brain` as a regular file is not a surface: skipped, not an error.
+        write(&tmp.path().join("g1/antigravity-cli/brain"), "x");
+        assert!(scan_antigravity(&tmp.path().join("g1")).unwrap().is_empty());
+
+        let brain = tmp.path().join("g2/antigravity-cli/brain");
+        std::fs::create_dir_all(&brain).unwrap();
+        std::fs::set_permissions(&brain, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let scanned = scan_antigravity(&tmp.path().join("g2"));
+        let visited = visit_antigravity::<std::convert::Infallible>(
+            &tmp.path().join("g2"),
+            &origin(),
+            u64::MAX,
+            &mut |_| Ok(()),
+        );
+        std::fs::set_permissions(&brain, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_io_err(&scanned.err().unwrap()));
+        assert!(matches!(
+            visited,
+            Err(VisitError::Source(SourceError::Io { .. }))
+        ));
+    }
+
+    #[test]
+    fn antigravity_visit_reports_oversize_and_skips_unparseable() {
+        crate::install_warn_logging();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("gemini");
+        write(
+            &agy_logs(&root, "antigravity-cli", AGY_CLI).join("transcript_full.jsonl"),
+            AGY_FIXTURE,
+        );
+        // Invalid UTF-8 (warned and skipped) and a blank file (silently skipped).
+        let bad = agy_logs(
+            &root,
+            "antigravity-cli",
+            "22222222-2222-3333-4444-555555555555",
+        )
+        .join("transcript_full.jsonl");
+        write(&bad, "");
+        std::fs::write(&bad, [0x7b, 0xff, 0x7d, b'\n']).unwrap();
+        write(
+            &agy_logs(
+                &root,
+                "antigravity-cli",
+                "33333333-2222-3333-4444-555555555555",
+            )
+            .join("transcript_full.jsonl"),
+            "\n",
+        );
+        let mut seen = Vec::new();
+        visit_antigravity::<std::convert::Infallible>(&root, &origin(), 10, &mut |found| {
+            seen.push(match found {
+                Found::Transcript(d) => format!("transcript:{}", d.envelope.session_id),
+                Found::Oversize(p) => format!("oversize:{}", p.display()),
+                Found::Overflow(n) => format!("overflow:{n}"),
+            });
+            Ok(())
+        })
+        .unwrap();
+        // Only the fixture exceeds 10 bytes; the other two are under the bound
+        // and are skipped at parse.
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].starts_with("oversize:") && seen[0].contains(AGY_CLI));
+
+        let scanned = scan_antigravity(&root).unwrap();
+        assert_eq!(scanned.len(), 3);
+        let loaded = scan_and_load(scanned, None);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].2, AGY_CLI);
+    }
+
+    #[test]
+    fn uuid_shape_is_strict() {
+        assert!(is_uuid(AGY_CLI));
+        assert!(is_uuid("0D4F2A7E-1C3B-4E5F-8A9B-0C1D2E3F4A5B"));
+        assert!(!is_uuid("tempmediaStorage"));
+        assert!(!is_uuid("0d4f2a7e-1c3b-4e5f-8a9b-0c1d2e3f4a5"));
+        assert!(!is_uuid("0d4f2a7e_1c3b-4e5f-8a9b-0c1d2e3f4a5b"));
+        assert!(!is_uuid("0d4f2a7e-1c3b-4e5f-8a9b-0c1d2e3f4a5g"));
     }
 }

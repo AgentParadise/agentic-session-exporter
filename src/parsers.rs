@@ -215,6 +215,102 @@ pub fn read_codex(
     })
 }
 
+/// The envelope `agent` for Antigravity sessions, from either surface.
+pub const ANTIGRAVITY_AGENT: &str = "Antigravity";
+/// The `source_format` for an Antigravity `transcript_full.jsonl`.
+pub const ANTIGRAVITY_SOURCE_FORMAT: &str = "antigravity-transcript-jsonl";
+
+/// Read an Antigravity `transcript_full.jsonl` into an envelope.
+///
+/// `session_id` is the brain directory name (the conversation id the harness
+/// resumes by); `source_path` is the transcript's path relative to the
+/// Antigravity root, which records the surface (CLI or IDE) that wrote it.
+///
+/// Rows carry no working directory, so `cwd` / `repo` / `project` stay unset.
+/// Timestamps are the min and max `created_at`, since rows are appended in
+/// step order but a re-appended step can carry an earlier time. A step that is
+/// appended twice (once `RUNNING`, again when `DONE`) shares its `step_index`,
+/// so messages are counted per distinct (type, step), never per line.
+pub fn read_antigravity(
+    bytes: &[u8],
+    session_id: &str,
+    source_path: Option<String>,
+    origin: Origin,
+) -> Result<SessionEnvelope, ParseError> {
+    let raw = String::from_utf8(bytes.to_vec()).map_err(|_| ParseError::InvalidUtf8)?;
+
+    let mut meta = Metadata {
+        source_path,
+        ..Metadata::default()
+    };
+    // Keyed by (type, step_index): a real log reuses one index across row
+    // types, so the index alone would undercount.
+    let mut steps = std::collections::BTreeSet::new();
+    let mut unindexed: u64 = 0;
+    let mut first_ts: Option<DateTime<Utc>> = None;
+    let mut last_ts: Option<DateTime<Utc>> = None;
+    let mut any_row = false;
+
+    // One parsed row at a time: a real transcript reaches tens of MB, and
+    // holding every parsed row would cost several times that.
+    for line in raw.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Ok(row) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        any_row = true;
+        if let Some(dt) = row
+            .get("created_at")
+            .and_then(|x| x.as_str())
+            .and_then(|ts| ts.parse::<DateTime<Utc>>().ok())
+        {
+            first_ts = Some(first_ts.map_or(dt, |f| f.min(dt)));
+            last_ts = Some(last_ts.map_or(dt, |l| l.max(dt)));
+        }
+        if meta.model.is_none() {
+            if let Some(model) = row.get("model").and_then(|x| x.as_str()) {
+                if !model.is_empty() {
+                    meta.model = Some(model.to_string());
+                }
+            }
+        }
+        let kind = row.get("type").and_then(|t| t.as_str());
+        if let Some(kind @ ("USER_INPUT" | "PLANNER_RESPONSE")) = kind {
+            // A row with no step index is still a message, counted on its own.
+            match row.get("step_index").and_then(|x| x.as_i64()) {
+                Some(step) => {
+                    steps.insert((kind == "USER_INPUT", step));
+                }
+                None => unindexed += 1,
+            }
+        }
+    }
+    if !any_row {
+        return Err(ParseError::Empty);
+    }
+    if session_id.trim().is_empty() {
+        return Err(ParseError::NoSessionId);
+    }
+    meta.message_count = Some(steps.len() as u64 + unindexed);
+
+    let (started_at, last_activity_at) = time_bounds(first_ts, last_ts);
+    Ok(SessionEnvelope {
+        scs_version: SCS_VERSION.to_string(),
+        origin,
+        agent: ANTIGRAVITY_AGENT.to_string(),
+        source_format: ANTIGRAVITY_SOURCE_FORMAT.to_string(),
+        session_id: session_id.to_string(),
+        parent_session_id: None,
+        started_at,
+        last_activity_at,
+        content_hash: None,
+        metadata: Some(meta),
+        raw: Value::String(raw),
+    })
+}
+
 /// Resolve the started/last-activity pair. If the transcript carries no
 /// timestamps, fall back to now for both (a valid, if coarse, envelope).
 fn time_bounds(first: Option<DateTime<Utc>>, last: Option<DateTime<Utc>>) -> (String, String) {
@@ -514,5 +610,77 @@ mod tests {
         let envelope = read_claude(jsonl.as_bytes(), "captured", origin()).unwrap();
         let standard_envelope: &session_capture::SessionEnvelope = &envelope;
         assert!(standard_envelope.validate().is_ok());
+    }
+
+    const AGY_FIXTURE: &str = include_str!("../tests/fixtures/antigravity/transcript_full.jsonl");
+
+    #[test]
+    fn antigravity_preserves_raw_verbatim_and_derives_header() {
+        let env = read_antigravity(
+            AGY_FIXTURE.as_bytes(),
+            "0d4f2a7e-1c3b-4e5f-8a9b-0c1d2e3f4a5b",
+            Some("antigravity-cli/brain/x/.system_generated/logs/transcript_full.jsonl".into()),
+            origin(),
+        )
+        .unwrap();
+        assert_eq!(env.agent, "Antigravity");
+        assert_eq!(env.source_format, "antigravity-transcript-jsonl");
+        assert_eq!(env.session_id, "0d4f2a7e-1c3b-4e5f-8a9b-0c1d2e3f4a5b");
+        // Byte-for-byte, including the half-written last line.
+        assert_eq!(env.raw.as_str(), Some(AGY_FIXTURE));
+        let meta = env.metadata.as_ref().unwrap();
+        assert_eq!(meta.model.as_deref(), Some("gemini-4-neon-pro"));
+        // Steps 1, 2, 4, 6: the re-appended step 4 counts once, the system,
+        // generic and error rows not at all.
+        assert_eq!(meta.message_count, Some(4));
+        assert_eq!(
+            meta.source_path.as_deref(),
+            Some("antigravity-cli/brain/x/.system_generated/logs/transcript_full.jsonl")
+        );
+        assert!(meta.cwd.is_none() && meta.repo.is_none() && meta.project.is_none());
+        assert_eq!(env.started_at, "2026-12-10T20:00:00+00:00");
+        assert_eq!(env.last_activity_at, "2026-12-10T20:01:00+00:00");
+        assert!(env.validate().is_ok());
+    }
+
+    #[test]
+    fn antigravity_times_are_min_and_max_and_unindexed_messages_count() {
+        let jsonl = concat!(
+            r#"{"type":"USER_INPUT","created_at":"2026-12-10T20:05:00Z"}"#,
+            "\n",
+            r#"{"type":"PLANNER_RESPONSE","created_at":"2026-12-10T20:01:00Z","model":""}"#,
+            "\n",
+            r#"{"type":"GENERIC","created_at":"not a time"}"#,
+            "\n",
+            r#"{"type":"PLANNER_RESPONSE","step_index":9,"created_at":"2026-12-10T20:03:00Z","model":"m"}"#,
+            "\n",
+            r#"{"type":"USER_INPUT","step_index":9}"#,
+            "\n",
+        );
+        let env = read_antigravity(jsonl.as_bytes(), "s", None, origin()).unwrap();
+        assert_eq!(env.started_at, "2026-12-10T20:01:00+00:00");
+        assert_eq!(env.last_activity_at, "2026-12-10T20:05:00+00:00");
+        let meta = env.metadata.unwrap();
+        // Two unindexed rows plus one index shared by two row types.
+        assert_eq!(meta.message_count, Some(4));
+        // An empty model string is skipped in favour of the next real one.
+        assert_eq!(meta.model.as_deref(), Some("m"));
+        assert!(meta.source_path.is_none());
+    }
+
+    #[test]
+    fn antigravity_rejects_empty_blank_id_and_non_utf8() {
+        assert!(matches!(
+            read_antigravity(b"\n \n{not json\n", "s", None, origin()),
+            Err(ParseError::Empty)
+        ));
+        assert!(matches!(
+            read_antigravity(br#"{"type":"USER_INPUT"}"#, " ", None, origin()),
+            Err(ParseError::NoSessionId)
+        ));
+        assert!(matches!(
+            read_antigravity(&[0x7b, 0xff, 0x7d], "s", None, origin()),
+            Err(ParseError::InvalidUtf8)
+        ));
     }
 }

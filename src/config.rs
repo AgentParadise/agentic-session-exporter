@@ -35,6 +35,10 @@ pub struct Config {
     pub claude_root: PathBuf,
     /// Codex sessions root. Defaults to `~/.codex/sessions`.
     pub codex_root: PathBuf,
+    /// Antigravity root: the dir holding `antigravity-cli/brain` and
+    /// `antigravity/brain`. Defaults to `~/.gemini`. Set via
+    /// `ANTIGRAVITY_ROOT`, for example to an extracted backup of `~/.gemini`.
+    pub antigravity_root: PathBuf,
     /// Cursor state DB path (macOS default). Read-only if present.
     pub cursor_db: Option<PathBuf>,
     /// Cap on the number of (newest) Cursor threads to capture in a run. `None`
@@ -133,7 +137,7 @@ impl Config {
     /// Required: `SESSION_STORE_URL`. Recommended: `SESSIONS_WRITE_TOKEN`.
     /// Optional with defaults: `SESSION_STORE_ORIGIN_HOST` (hostname),
     /// `SESSION_STORE_ORIGIN_ENV` (`laptop`), `CLAUDE_PROJECTS_ROOT`,
-    /// `CODEX_SESSIONS_ROOT`, `CURSOR_STATE_DB`, `EXPORTER_STATE_FILE`,
+    /// `CODEX_SESSIONS_ROOT`, `ANTIGRAVITY_ROOT`, `CURSOR_STATE_DB`, `EXPORTER_STATE_FILE`,
     /// `EXPORTER_HEALTH_FILE`, `EXPORTER_HEALTH_MAX_AGE`,
     /// `EXPORTER_BATCH_SIZE` (50).
     pub fn from_env() -> Result<Self, ConfigError> {
@@ -174,6 +178,9 @@ impl Config {
         let codex_root = env::var_os("CODEX_SESSIONS_ROOT")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".codex").join("sessions"));
+        let antigravity_root = env::var_os("ANTIGRAVITY_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".gemini"));
 
         // Cursor: default to the macOS path when it exists; None otherwise.
         let cursor_db = env::var_os("CURSOR_STATE_DB")
@@ -232,6 +239,7 @@ impl Config {
             origin_environment,
             claude_root,
             codex_root,
+            antigravity_root,
             cursor_db,
             cursor_limit,
             state_file,
@@ -437,6 +445,7 @@ mod tests {
         "SESSION_STORE_ORIGIN_DEPLOYMENT",
         "CLAUDE_PROJECTS_ROOT",
         "CODEX_SESSIONS_ROOT",
+        "ANTIGRAVITY_ROOT",
         "CURSOR_STATE_DB",
         "CURSOR_LIMIT",
         "EXPORTER_STATE_FILE",
@@ -646,6 +655,10 @@ mod tests {
                     cfg.codex_root,
                     PathBuf::from("/tmp/exporter-home-xyz/.codex/sessions")
                 );
+                assert_eq!(
+                    cfg.antigravity_root,
+                    PathBuf::from("/tmp/exporter-home-xyz/.gemini")
+                );
                 // No CURSOR_STATE_DB and the macOS default doesn't exist under a
                 // throwaway HOME -> None.
                 assert_eq!(cfg.cursor_db, None);
@@ -697,6 +710,7 @@ mod tests {
                 ("SESSION_STORE_ORIGIN_ENV", "vps"),
                 ("CLAUDE_PROJECTS_ROOT", "/custom/claude"),
                 ("CODEX_SESSIONS_ROOT", "/custom/codex"),
+                ("ANTIGRAVITY_ROOT", "/custom/gemini"),
                 ("CURSOR_STATE_DB", "/custom/state.vscdb"),
                 ("CURSOR_LIMIT", "7"),
                 ("EXPORTER_STATE_FILE", "/custom/state.json"),
@@ -712,6 +726,7 @@ mod tests {
                 assert_eq!(cfg.origin_environment, "vps");
                 assert_eq!(cfg.claude_root, PathBuf::from("/custom/claude"));
                 assert_eq!(cfg.codex_root, PathBuf::from("/custom/codex"));
+                assert_eq!(cfg.antigravity_root, PathBuf::from("/custom/gemini"));
                 assert_eq!(cfg.cursor_db, Some(PathBuf::from("/custom/state.vscdb")));
                 assert_eq!(cfg.cursor_limit, Some(7));
                 assert_eq!(cfg.state_file, PathBuf::from("/custom/state.json"));

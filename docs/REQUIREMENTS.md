@@ -79,7 +79,7 @@ GitHub release asset cannot be used that way, and telling image authors to
 ## 6. Harnesses are a registry, not a hardcoded list
 
 The exporter reads transcripts written by agent harnesses. Today: **Claude
-Code**, **Codex**, **Cursor**. That list will grow, and adding to it must be a
+Code**, **Codex**, **Antigravity**, **Cursor**. That list will grow, and adding to it must be a
 small, obvious, well-shaped change rather than an archaeology exercise.
 
 So each harness is a self-contained unit that declares:
@@ -104,6 +104,7 @@ parser without a real transcript behind it is an assumption.
 | --- | --- | --- | --- |
 | Claude Code | `claude-jsonl-v1` | `~/.claude/projects` | `CLAUDE_PROJECTS_ROOT` |
 | Codex | `codex-turns-v1` | `~/.codex/sessions` | `CODEX_SESSIONS_ROOT` |
+| Antigravity (`agy` CLI + IDE) | `antigravity-transcript-jsonl` | `~/.gemini` (`antigravity-cli/brain`, `antigravity/brain`) | `ANTIGRAVITY_ROOT` |
 | Cursor | (SQLite state db) | Cursor state database | `CURSOR_STATE_DB` |
 
 ## 7. Never lose or leak a session

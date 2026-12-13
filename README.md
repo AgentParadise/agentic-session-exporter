@@ -12,7 +12,7 @@
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-8b9bb4?style=flat&labelColor=0d1117"></a>
   <img alt="Rust 1.88+" src="https://img.shields.io/badge/rust-1.88%2B-8b9bb4?style=flat&labelColor=0d1117">
   <img alt="Platforms" src="https://img.shields.io/badge/platforms-linux%20%C2%B7%20macos%20%C2%B7%20windows-8b9bb4?style=flat&labelColor=0d1117">
-  <img alt="Harnesses" src="https://img.shields.io/badge/harnesses-claude%20%C2%B7%20codex%20%C2%B7%20cursor-8b9bb4?style=flat&labelColor=0d1117">
+  <img alt="Harnesses" src="https://img.shields.io/badge/harnesses-claude%20%C2%B7%20codex%20%C2%B7%20antigravity%20%C2%B7%20cursor-8b9bb4?style=flat&labelColor=0d1117">
   <a href="#the-standard-this-implements"><img alt="Implements APS-V1-0004" src="https://img.shields.io/badge/implements-APS--V1--0004-2dd4a7?style=flat&labelColor=0d1117"></a>
 </p>
 
@@ -182,6 +182,7 @@ can resume it.
 | --- | --- | --- | --- |
 | Claude Code | `claude-jsonl-v1` | `~/.claude/projects` | `CLAUDE_PROJECTS_ROOT` |
 | Codex | `codex-turns-v1` | `~/.codex/sessions` | `CODEX_SESSIONS_ROOT` |
+| Antigravity (`agy` CLI + IDE) | `antigravity-transcript-jsonl` | `~/.gemini` (`antigravity-cli/brain`, `antigravity/brain`) | `ANTIGRAVITY_ROOT` |
 | Cursor | SQLite state db | Cursor's state database | `CURSOR_STATE_DB` |
 
 Adding one is meant to be a small, contained change - one module, registered.
