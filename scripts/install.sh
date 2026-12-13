@@ -80,7 +80,8 @@ set +x
 # Kept equal to Cargo.toml's version by scripts/install_test.sh.
 DEFAULT_VERSION="0.6.0"
 REPO="AgentParadise/agentic-session-exporter"
-SIGNER_IDENTITY_REGEXP="^https://github.com/${REPO}/\.github/workflows/release\.yml@refs/tags/v"
+# The signer identity is pinned to the exact tag requested (see verify step).
+SIGNER_WORKFLOW="https://github.com/${REPO}/.github/workflows/release.yml"
 SIGNER_ISSUER="https://token.actions.githubusercontent.com"
 
 # Every name an exporter unit could reference. Used only to FIND other units
@@ -273,21 +274,30 @@ find_conflicts() {
       for f in "${HOME}/Library/LaunchAgents/"*.plist; do
         [[ -f "${f}" ]] || continue
         # The job is addressed by its Label, which need not match the filename.
+        # The target file itself counts when it holds a different label, since
+        # overwriting it would orphan that job.
         name="$(plutil -extract Label raw -o - "${f}" 2>/dev/null || basename "${f}" .plist)"
-        [[ "${f}" == "${PLIST}" || "${name}" == "${LABEL}" ]] && continue
-        [[ " ${LEGACY_LAUNCHD_LABELS[*]} " == *" ${name} "* ]] && continue
+        [[ "${name}" == "${LABEL}" ]] && continue
+        [[ " ${LEGACY_LAUNCHD_LABELS[*]} " == *" ${name} "* && "${f}" != "${PLIST}" ]] && continue
         if grep -qE "${EXPORTER_PATTERN}" "${f}" 2>/dev/null; then
           printf 'launchd\t%s\t%s\n' "${name}" "${f}"
+        fi
+      done
+      # Administrator-installed agents load into every user session.
+      for f in /Library/LaunchAgents/*.plist /Library/LaunchDaemons/*.plist; do
+        [[ -f "${f}" ]] || continue
+        if grep -qE "${EXPORTER_PATTERN}" "${f}" 2>/dev/null; then
+          printf 'system\t%s\t%s\n' "$(basename "${f}" .plist)" "${f}"
         fi
       done
       ;;
     Linux)
       local dir
-      for dir in "${SYSTEMD_DIR}" /etc/systemd/user; do
+      for dir in "${SYSTEMD_DIR}" /etc/systemd/user /usr/lib/systemd/user /usr/local/lib/systemd/user; do
         for f in "${dir}"/*.service; do
           [[ -f "${f}" ]] || continue
           name="$(basename "${f}")"
-          [[ "${name}" == "${SERVICE}" ]] && continue
+          [[ "${f}" == "${UNIT}" ]] && continue
           [[ " ${LEGACY_SYSTEMD_UNITS[*]} " == *" ${name} "* ]] && continue
           if grep -qE "${EXPORTER_PATTERN}" "${f}" 2>/dev/null; then
             printf 'user\t%s\t%s\n' "${name}" "${f}"
@@ -314,7 +324,7 @@ if [[ -n "${CONFLICTS}" ]]; then
   done
   if grep -q '^system' <<<"${CONFLICTS}"; then
     if [[ "${MODE}" == "install" ]]; then
-      die "a system-level unit runs an exporter; remove it as root (systemctl disable --now <unit>), then re-run"
+      die "a system-wide unit or agent runs an exporter; remove it as an administrator, then re-run"
     fi
   elif [[ "${EXPORTER_REPLACE_UNITS:-0}" != "1" && "${MODE}" == "install" ]]; then
     die "re-run with EXPORTER_REPLACE_UNITS=1 to stop and remove them, or EXPORTER_SERVICE_LABEL=<name> to upgrade one of them in place"
@@ -350,7 +360,7 @@ elif ! command -v cosign >/dev/null 2>&1; then
   UNSIGNED_REASON="cosign is not installed, so the signature over SHA256SUMS cannot be checked (https://docs.sigstore.dev/cosign/system_config/installation/)"
 else
   cosign verify-blob --bundle "${WORK}/SHA256SUMS.sigstore.json" \
-    --certificate-identity-regexp "${SIGNER_IDENTITY_REGEXP}" \
+    --certificate-identity "${SIGNER_WORKFLOW}@refs/tags/${TAG}" \
     --certificate-oidc-issuer "${SIGNER_ISSUER}" \
     "${WORK}/SHA256SUMS" >/dev/null 2>&1 \
     || die "cosign signature over SHA256SUMS did NOT verify; refusing to install"
@@ -424,6 +434,8 @@ render_wrapper() {
   cat <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
+# The env file holds the write token; never trace it, even under bash -x.
+set +x
 set -a
 # shellcheck source=/dev/null
 source $(printf '%q' "${ENV_FILE}")
@@ -436,12 +448,10 @@ EOF
 }
 
 # Paths are user-controlled (HOME, EXPORTER_CONFIG_DIR), so escape them for XML.
+# sed rather than ${v//&/...}: bash 5.2+ expands & in a substitution's
+# replacement to the matched text, which bash 3.2 does not.
 xml_escape() {
-  local v="$1"
-  v="${v//&/&amp;}"
-  v="${v//</&lt;}"
-  v="${v//>/&gt;}"
-  printf '%s' "${v}"
+  printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
 }
 
 render_plist() {
@@ -542,30 +552,38 @@ if [[ "${EXPORTER_SKIP_SERVICE:-0}" == "1" ]]; then
   exit 0
 fi
 
+# Stop a job and prove it stopped. A failed stop followed by a successful start
+# is exactly the duplicate this script exists to prevent, so never ignore one.
+stop_launchd() {
+  local name="$1"
+  launchctl bootout "gui/$(id -u)/${name}" 2>/dev/null || true
+  for _ in $(seq 1 25); do
+    launchctl print "gui/$(id -u)/${name}" >/dev/null 2>&1 || return 0
+    sleep 0.2
+  done
+  die "could not stop launchd job ${name}; not starting a second exporter"
+}
+
+stop_user_unit() {
+  local name="$1" state
+  systemctl --user disable --now "${name}" 2>/dev/null || true
+  # is-active exits non-zero for errors and transitional states too, so read
+  # the state and accept only the two that mean nothing is running.
+  state="$(systemctl --user show -p ActiveState --value "${name}" 2>/dev/null || true)"
+  case "${state}" in
+    inactive|failed|"") ;;
+    *) die "could not stop ${name} (ActiveState=${state}); not starting a second exporter" ;;
+  esac
+}
+
 remove_conflicts() {
   [[ -n "${CONFLICTS}" ]] || return 0
   local backup="${CONFIG_DIR}/replaced-units"
   mkdir -p "${backup}"
   while IFS=$'\t' read -r kind name path; do
-    # Verify each one is really stopped before ours starts: a failed stop
-    # followed by a successful start is exactly the duplicate this prevents.
     case "${kind}" in
-      launchd)
-        launchctl bootout "gui/$(id -u)/${name}" 2>/dev/null || true
-        for _ in $(seq 1 25); do
-          launchctl print "gui/$(id -u)/${name}" >/dev/null 2>&1 || break
-          sleep 0.2
-        done
-        if launchctl print "gui/$(id -u)/${name}" >/dev/null 2>&1; then
-          die "could not stop launchd job ${name}; not starting a second exporter"
-        fi
-        ;;
-      user)
-        systemctl --user disable --now "${name}" 2>/dev/null || true
-        if systemctl --user is-active --quiet "${name}" 2>/dev/null; then
-          die "could not stop ${name}; not starting a second exporter"
-        fi
-        ;;
+      launchd) stop_launchd "${name}" ;;
+      user) stop_user_unit "${name}" ;;
     esac
     mv -f "${path}" "${backup}/"
     say "stopped ${name}; its unit file is kept in ${backup}"
@@ -574,20 +592,19 @@ remove_conflicts() {
 
 install_launchd() {
   mkdir -p "$(dirname "${PLIST}")"
-  render_plist > "${PLIST}"
+  # Everything else is stopped BEFORE our plist is written: a plist in
+  # LaunchAgents loads at next login even if this run dies half way.
   for lbl in "${LEGACY_LAUNCHD_LABELS[@]}"; do
-    launchctl bootout "gui/$(id -u)/${lbl}" 2>/dev/null || true
+    [[ "${lbl}" == "${LABEL}" ]] && continue
+    stop_launchd "${lbl}"
     rm -f "${HOME}/Library/LaunchAgents/${lbl}.plist"
   done
   rm -f "${CONFIG_DIR}/run-exporter.sh"
   remove_conflicts
   # bootout is asynchronous; re-bootstrapping a still-loaded label fails with
-  # "Bootstrap failed: 5: Input/output error", so wait for it to go.
-  launchctl bootout "gui/$(id -u)/${LABEL}" 2>/dev/null || true
-  for _ in $(seq 1 25); do
-    launchctl print "gui/$(id -u)/${LABEL}" >/dev/null 2>&1 || break
-    sleep 0.2
-  done
+  # "Bootstrap failed: 5: Input/output error", so stop_launchd waits for it.
+  stop_launchd "${LABEL}"
+  render_plist > "${PLIST}"
   # Enable first: bootstrap refuses a label that was persistently disabled.
   launchctl enable "gui/$(id -u)/${LABEL}" 2>/dev/null || true
   launchctl bootstrap "gui/$(id -u)" "${PLIST}"
@@ -596,12 +613,13 @@ install_launchd() {
 
 install_systemd() {
   mkdir -p "${SYSTEMD_DIR}"
-  render_unit > "${UNIT}"
   for svc in "${LEGACY_SYSTEMD_UNITS[@]}"; do
-    systemctl --user disable --now "${svc}" 2>/dev/null || true
+    [[ "${svc}" == "${SERVICE}" ]] && continue
+    stop_user_unit "${svc}"
     rm -f "${SYSTEMD_DIR}/${svc}"
   done
   remove_conflicts
+  render_unit > "${UNIT}"
   systemctl --user daemon-reload
   systemctl --user enable "${SERVICE}"
   # A daemon-reload alone does not apply a changed ExecStart to an active unit.

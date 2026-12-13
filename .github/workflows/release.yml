@@ -179,11 +179,13 @@ jobs:
       # produces the identity consumers (and scripts/install.sh) pin, so a
       # non-dry-run dispatch from a branch would publish a signature nobody
       # accepts. Refuse it before signing.
-      - name: Publish only from a tag
+      - name: Publish only from the tag matching Cargo.toml
         if: inputs.dry_run != true
         run: |
-          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
-            echo "::error::publishing requires a v* tag ref, got ${GITHUB_REF_TYPE} ${GITHUB_REF_NAME}"
+          set -euo pipefail
+          v="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ] || [ "${GITHUB_REF_NAME}" != "v${v}" ]; then
+            echo "::error::publishing requires the tag v${v}, got ${GITHUB_REF_TYPE} ${GITHUB_REF_NAME}"
             exit 1
           fi
 
@@ -217,6 +219,19 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v4
+
+      # Same rule as the publish job: a non-dry-run from a branch would push and
+      # sign an image under a branch-certified identity (or a branch named like
+      # a version tag).
+      - name: Publish only from the tag matching Cargo.toml
+        if: inputs.dry_run != true
+        run: |
+          set -euo pipefail
+          v="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ] || [ "${GITHUB_REF_NAME}" != "v${v}" ]; then
+            echo "::error::publishing requires the tag v${v}, got ${GITHUB_REF_TYPE} ${GITHUB_REF_NAME}"
+            exit 1
+          fi
 
       - uses: actions/download-artifact@v4
         with:
