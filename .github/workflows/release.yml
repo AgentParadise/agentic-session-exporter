@@ -175,6 +175,18 @@ jobs:
             | sort | xargs -r sha256sum > SHA256SUMS
           cat SHA256SUMS
 
+      # Keyless signing certifies the ref that ran the workflow. Only a tag ref
+      # produces the identity consumers (and scripts/install.sh) pin, so a
+      # non-dry-run dispatch from a branch would publish a signature nobody
+      # accepts. Refuse it before signing.
+      - name: Publish only from a tag
+        if: inputs.dry_run != true
+        run: |
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            echo "::error::publishing requires a v* tag ref, got ${GITHUB_REF_TYPE} ${GITHUB_REF_NAME}"
+            exit 1
+          fi
+
       - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
 
       # A Sigstore bundle, not a bare signature. A keyless signature is only

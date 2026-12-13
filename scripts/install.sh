@@ -9,9 +9,9 @@
 # a URL pinned to a tag installs that tag. Override with EXPORTER_VERSION.
 #
 # What it does:
-#   1. Downloads the release asset for this host, checks it against the
-#      release's SHA256SUMS, and verifies the cosign signature over SHA256SUMS
-#      when the release carries a signature bundle.
+#   1. Downloads the release asset for this host, verifies the cosign
+#      signature over the release's SHA256SUMS (needs cosign; fails closed),
+#      and checks the asset against SHA256SUMS.
 #   2. Installs apss-session-exporter and apss-session-reconstitute into
 #      EXPORTER_INSTALL_DIR (~/.local/bin).
 #   3. Writes the 0600 env file and a wrapper that sources it.
@@ -65,7 +65,8 @@
 #   EXPORTER_SERVICE_LABEL    launchd label / systemd unit stem
 #   EXPORTER_REPLACE_UNITS=1  stop and remove OTHER units found running an
 #                             exporter, instead of refusing to install
-#   EXPORTER_REQUIRE_SIGNATURE=1  fail unless the cosign signature is verified
+#   EXPORTER_ALLOW_UNSIGNED=1 install without a verified cosign signature
+#                             (releases before v0.7.0, or no cosign on the host)
 #   EXPORTER_RELEASE_BASE_URL release download base (tests point this at file://)
 #   EXPORTER_SKIP_SERVICE=1   install files but do not touch launchd/systemd
 set -euo pipefail
@@ -74,6 +75,8 @@ set -euo pipefail
 # the script as it executes, so a truncated download, or any command that reads
 # stdin, would otherwise run half a script.
 main() {
+# The token passes through variables; never trace them.
+set +x
 # Kept equal to Cargo.toml's version by scripts/install_test.sh.
 DEFAULT_VERSION="0.6.0"
 REPO="AgentParadise/agentic-session-exporter"
@@ -187,6 +190,15 @@ if [[ -f "${ENV_FILE}" ]]; then
   )
 fi
 
+# Lines for settings this script does not manage (CLAUDE_PROJECTS_ROOT,
+# CURSOR_STATE_DB, ...) are carried over verbatim, so an upgrade never drops a
+# setting someone added by hand. They are already in the file's quoted form.
+MANAGED_RE="^($(IFS='|'; printf '%s' "${CONFIG_KEYS[*]}")|EXPORTER_BIN)="
+EXTRA_LINES=""
+if [[ -f "${ENV_FILE}" ]]; then
+  EXTRA_LINES="$(grep -E '^[A-Za-z_][A-Za-z0-9_]*=' "${ENV_FILE}" | grep -Ev "${MANAGED_RE}" || true)"
+fi
+
 # pick KEY DEFAULT: the caller's value if set (even empty), else the env file's,
 # else DEFAULT.
 pick() {
@@ -260,8 +272,9 @@ find_conflicts() {
     Darwin)
       for f in "${HOME}/Library/LaunchAgents/"*.plist; do
         [[ -f "${f}" ]] || continue
-        name="$(basename "${f}" .plist)"
-        [[ "${name}" == "${LABEL}" ]] && continue
+        # The job is addressed by its Label, which need not match the filename.
+        name="$(plutil -extract Label raw -o - "${f}" 2>/dev/null || basename "${f}" .plist)"
+        [[ "${f}" == "${PLIST}" || "${name}" == "${LABEL}" ]] && continue
         [[ " ${LEGACY_LAUNCHD_LABELS[*]} " == *" ${name} "* ]] && continue
         if grep -qE "${EXPORTER_PATTERN}" "${f}" 2>/dev/null; then
           printf 'launchd\t%s\t%s\n' "${name}" "${f}"
@@ -327,24 +340,29 @@ fetch SHA256SUMS
 
 # Signature over the manifest. Releases before the bundle existed carry no
 # verifiable signature; say so rather than pretending.
+# Fail closed: an unverified manifest proves nothing, since whoever can swap a
+# binary can swap its checksum too. Releases before v0.7.0 publish no usable
+# signature, so installing one needs an explicit EXPORTER_ALLOW_UNSIGNED=1.
 SIGNED=0
-if curl -fsSL -o "${WORK}/SHA256SUMS.sigstore.json" "${BASE_URL}/SHA256SUMS.sigstore.json" 2>/dev/null; then
-  if command -v cosign >/dev/null 2>&1; then
-    cosign verify-blob --bundle "${WORK}/SHA256SUMS.sigstore.json" \
-      --certificate-identity-regexp "${SIGNER_IDENTITY_REGEXP}" \
-      --certificate-oidc-issuer "${SIGNER_ISSUER}" \
-      "${WORK}/SHA256SUMS" >/dev/null 2>&1 \
-      || die "cosign signature over SHA256SUMS did NOT verify; refusing to install"
-    SIGNED=1
-    say "verified cosign signature over SHA256SUMS"
-  else
-    warn "cosign not found; SHA256SUMS signature not checked (install cosign to verify it)"
-  fi
+if ! curl -fsSL -o "${WORK}/SHA256SUMS.sigstore.json" "${BASE_URL}/SHA256SUMS.sigstore.json" 2>/dev/null; then
+  UNSIGNED_REASON="${TAG} has no SHA256SUMS.sigstore.json (or it could not be downloaded)"
+elif ! command -v cosign >/dev/null 2>&1; then
+  UNSIGNED_REASON="cosign is not installed, so the signature over SHA256SUMS cannot be checked (https://docs.sigstore.dev/cosign/system_config/installation/)"
 else
-  warn "${TAG} publishes no SHA256SUMS.sigstore.json; only checksums are verified"
+  cosign verify-blob --bundle "${WORK}/SHA256SUMS.sigstore.json" \
+    --certificate-identity-regexp "${SIGNER_IDENTITY_REGEXP}" \
+    --certificate-oidc-issuer "${SIGNER_ISSUER}" \
+    "${WORK}/SHA256SUMS" >/dev/null 2>&1 \
+    || die "cosign signature over SHA256SUMS did NOT verify; refusing to install"
+  SIGNED=1
+  say "verified cosign signature over SHA256SUMS"
 fi
-if [[ "${EXPORTER_REQUIRE_SIGNATURE:-0}" == "1" && "${SIGNED}" != "1" ]]; then
-  die "EXPORTER_REQUIRE_SIGNATURE=1 and the signature was not verified"
+if [[ "${SIGNED}" != "1" ]]; then
+  if [[ "${EXPORTER_ALLOW_UNSIGNED:-0}" == "1" ]]; then
+    warn "${UNSIGNED_REASON}; continuing on checksums alone (EXPORTER_ALLOW_UNSIGNED=1)"
+  else
+    die "${UNSIGNED_REASON}. Set EXPORTER_ALLOW_UNSIGNED=1 to install on checksums alone"
+  fi
 fi
 
 for bin in "${BINARIES[@]}"; do
@@ -360,7 +378,9 @@ say "verified checksums"
 
 # The binary must self-report the tag it was downloaded as. A mismatch is the
 # manifest-vs-tag drift that made releases lie about their version before.
-reported="$("${WORK}/apss-session-exporter-${PLATFORM}" --version 2>&1 || true)"
+# Run with an empty environment so a token the caller exported never reaches
+# a binary that has only just been downloaded.
+reported="$(env -i PATH=/usr/bin:/bin "${WORK}/apss-session-exporter-${PLATFORM}" --version 2>&1 || true)"
 [[ "${reported}" == *" ${VERSION} "* || "${reported}" == *" ${VERSION}" ]] \
   || die "downloaded binary reports '${reported}', expected ${VERSION}"
 
@@ -384,6 +404,9 @@ render_env() {
   printf 'EXPORTER_INTERVAL=%q\n' "${INTERVAL}"
   printf 'EXPORTER_HEALTH_MAX_AGE=%q\n' "${HEALTH_MAX_AGE}"
   printf 'RUST_LOG=%q\n' "${RUST_LOG_VALUE}"
+  if [[ -n "${EXTRA_LINES}" ]]; then
+    printf '%s\n' "${EXTRA_LINES}"
+  fi
 }
 
 # Both launchd and systemd invoke this wrapper, so no secret or binary path
@@ -412,22 +435,31 @@ exec "\${EXPORTER_BIN}" "\$@"
 EOF
 }
 
+# Paths are user-controlled (HOME, EXPORTER_CONFIG_DIR), so escape them for XML.
+xml_escape() {
+  local v="$1"
+  v="${v//&/&amp;}"
+  v="${v//</&lt;}"
+  v="${v//>/&gt;}"
+  printf '%s' "${v}"
+}
+
 render_plist() {
   cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>${LABEL}</string>
+  <key>Label</key><string>$(xml_escape "${LABEL}")</string>
   <key>ProgramArguments</key>
-  <array><string>${RUN_WRAPPER}</string></array>
+  <array><string>$(xml_escape "${RUN_WRAPPER}")</string></array>
   <key>RunAtLoad</key><true/>
   <!-- One sweep per StartInterval; the process exits in between (lesson 5).
        launchd never starts a second instance while a sweep is still running. -->
   <key>StartInterval</key><integer>${INTERVAL}</integer>
   <key>KeepAlive</key><false/>
-  <key>StandardOutPath</key><string>${LOG_DIR}/exporter.out.log</string>
-  <key>StandardErrorPath</key><string>${LOG_DIR}/exporter.err.log</string>
+  <key>StandardOutPath</key><string>$(xml_escape "${LOG_DIR}/exporter.out.log")</string>
+  <key>StandardErrorPath</key><string>$(xml_escape "${LOG_DIR}/exporter.err.log")</string>
 </dict>
 </plist>
 EOF
@@ -443,7 +475,7 @@ After=network-online.target
 Type=simple
 # The wrapper sources the 0600 env file; no secret or runtime setting lives in
 # this unit, and installer re-runs update the wrapper before restarting us.
-ExecStart=${RUN_WRAPPER}
+ExecStart="${RUN_WRAPPER}"
 Restart=always
 RestartSec=15
 StandardOutput=append:${LOG_DIR}/exporter.out.log
@@ -515,9 +547,25 @@ remove_conflicts() {
   local backup="${CONFIG_DIR}/replaced-units"
   mkdir -p "${backup}"
   while IFS=$'\t' read -r kind name path; do
+    # Verify each one is really stopped before ours starts: a failed stop
+    # followed by a successful start is exactly the duplicate this prevents.
     case "${kind}" in
-      launchd) launchctl bootout "gui/$(id -u)/${name}" 2>/dev/null || true ;;
-      user) systemctl --user disable --now "${name}" 2>/dev/null || true ;;
+      launchd)
+        launchctl bootout "gui/$(id -u)/${name}" 2>/dev/null || true
+        for _ in $(seq 1 25); do
+          launchctl print "gui/$(id -u)/${name}" >/dev/null 2>&1 || break
+          sleep 0.2
+        done
+        if launchctl print "gui/$(id -u)/${name}" >/dev/null 2>&1; then
+          die "could not stop launchd job ${name}; not starting a second exporter"
+        fi
+        ;;
+      user)
+        systemctl --user disable --now "${name}" 2>/dev/null || true
+        if systemctl --user is-active --quiet "${name}" 2>/dev/null; then
+          die "could not stop ${name}; not starting a second exporter"
+        fi
+        ;;
     esac
     mv -f "${path}" "${backup}/"
     say "stopped ${name}; its unit file is kept in ${backup}"
@@ -540,8 +588,9 @@ install_launchd() {
     launchctl print "gui/$(id -u)/${LABEL}" >/dev/null 2>&1 || break
     sleep 0.2
   done
-  launchctl bootstrap "gui/$(id -u)" "${PLIST}"
+  # Enable first: bootstrap refuses a label that was persistently disabled.
   launchctl enable "gui/$(id -u)/${LABEL}" 2>/dev/null || true
+  launchctl bootstrap "gui/$(id -u)" "${PLIST}"
   say "launchd agent installed and started: ${LABEL}"
 }
 

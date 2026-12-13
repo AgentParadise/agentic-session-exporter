@@ -214,9 +214,11 @@ curl -fsSL https://raw.githubusercontent.com/AgentParadise/agentic-session-expor
   | SESSION_STORE_URL=http://store.example:18090 SESSIONS_WRITE_TOKEN=... bash
 ```
 
-It downloads the release asset for the host, checks it against `SHA256SUMS`,
-verifies the cosign signature over `SHA256SUMS` when `cosign` is installed,
-installs `apss-session-exporter` and `apss-session-reconstitute` into
+It needs [`cosign`](https://docs.sigstore.dev/cosign/system_config/installation/)
+on the host: it verifies the cosign signature over the release's `SHA256SUMS`
+and refuses to install when it cannot (set `EXPORTER_ALLOW_UNSIGNED=1` to rely
+on checksums alone, which is also the only way to install a release before
+v0.7.0). It then checks the asset for the host against `SHA256SUMS`, installs `apss-session-exporter` and `apss-session-reconstitute` into
 `~/.local/bin`, writes the configuration to a 0600 env file
 (`~/.config/seshmagic-session-store/exporter.env`), and starts one service for
 every source: a launchd agent running a one-shot sweep every

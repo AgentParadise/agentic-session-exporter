@@ -50,7 +50,10 @@ run() {
   [[ "${1-}" == "--" ]] && shift
   mkdir -p "${home}"
   set +e
+  # The fake release is unsigned, so every case opts in to checksums only;
+  # the case that proves the default refuses an unsigned release overrides it.
   OUT="$(env -i PATH="${PATH}" HOME="${home}" EXPORTER_SKIP_SERVICE=1 \
+    EXPORTER_ALLOW_UNSIGNED=1 \
     EXPORTER_SERVICE_LABEL=test.apss-installer.$$ \
     EXPORTER_VERSION="${VERSION}" EXPORTER_RELEASE_BASE_URL="file://${T}/release" \
     ${envs[@]+"${envs[@]}"} bash "${INSTALLER}" "$@" 2>&1)"
@@ -129,6 +132,7 @@ mkdir -p "${CFG}" "${H}/custom" "${H}/.local/bin"
   printf 'EXPORTER_INTERVAL=%q\n' "120"
   printf 'EXPORTER_HEALTH_MAX_AGE=%q\n' "360"
   printf 'RUST_LOG=%q\n' "debug"
+  printf 'CODEX_SESSIONS_ROOT=%q\n' "/data/codex sessions"
 } > "${CFG}/exporter.env"
 echo '{"config_digest":"d","seen":{"a":"b"}}' > "${STATE}"
 STATE_BEFORE="$(sha "${STATE}")"
@@ -149,7 +153,12 @@ check "upgrade leaves the state file untouched" '[[ "$(sha "${STATE}")" == "${ST
 check "explicit value overrides the env file" 'grep -q "^SESSION_STORE_TAGS=team:a$" "${ENV_FILE}"'
 check "upgrade repoints EXPORTER_BIN at the installed binary" \
   'grep -q "^EXPORTER_BIN=${H}/.local/bin/apss-session-exporter$" "${ENV_FILE}"'
+check "upgrade carries over settings it does not manage" \
+  '( set -a; source "${ENV_FILE}"; [[ "${CODEX_SESSIONS_ROOT}" == "/data/codex sessions" ]] ) && [[ $(grep -c "^CODEX_SESSIONS_ROOT=" "${ENV_FILE}") -eq 1 ]]'
 check "binary replaced with a new inode" '[[ "$(inode "${H}/.local/bin/apss-session-exporter")" != "${INODE_BEFORE}" ]]'
+run "${H}" --
+check "a second upgrade does not duplicate carried-over settings" \
+  '[[ ${RC} -eq 0 && $(grep -c "^CODEX_SESSIONS_ROOT=" "${ENV_FILE}") -eq 1 && $(grep -c "^EXPORTER_BIN=" "${ENV_FILE}") -eq 1 ]]'
 
 # --- duplicate prevention ---------------------------------------------------
 H="${T}/conflict"
@@ -175,8 +184,9 @@ make_release "${T}/drift" "0.0.1"
 run "${T}/drift-home" SESSION_STORE_URL=http://store.test:18090 EXPORTER_RELEASE_BASE_URL="file://${T}/drift" --
 check "a binary reporting another version is refused" '[[ ${RC} -ne 0 && "${OUT}" == *"expected ${VERSION}"* ]]'
 
-run "${T}/unsigned-home" SESSION_STORE_URL=http://store.test:18090 EXPORTER_REQUIRE_SIGNATURE=1 --
-check "EXPORTER_REQUIRE_SIGNATURE refuses an unsigned release" '[[ ${RC} -ne 0 && "${OUT}" == *"not verified"* ]]'
+run "${T}/unsigned-home" SESSION_STORE_URL=http://store.test:18090 EXPORTER_ALLOW_UNSIGNED=0 --
+check "an unsigned release is refused by default" \
+  '[[ ${RC} -ne 0 && "${OUT}" == *"EXPORTER_ALLOW_UNSIGNED=1"* && ! -e "${T}/unsigned-home/.local/bin/apss-session-exporter" ]]'
 
 # --- uninstall ----------------------------------------------------------------
 H="${T}/fresh"
