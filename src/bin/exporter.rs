@@ -18,7 +18,7 @@
 //! capture sweep with real network uploads.
 //!
 //! Config comes from the environment (see `config::Config`). The daemon reads it
-//! from a 0600 env file installed by `just install-exporter`. `--version` and
+//! from a 0600 env file written by `scripts/install.sh`. `--version` and
 //! `--help` are answered before config is loaded, so an unconfigured host (a
 //! container whose SESSION_STORE_URL is not set yet) can still run a doctor
 //! check against the binary.
