@@ -226,6 +226,7 @@ fn a_source_scan_failure_is_reported_as_such() {
         origin_deployment: None,
         claude_root: not_a_directory,
         codex_root: temp.path().join("absent"),
+        antigravity_root: temp.path().join("absent"),
         cursor_db: None,
         cursor_limit: None,
         state_file: temp.path().join("state"),

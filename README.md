@@ -12,7 +12,7 @@
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-8b9bb4?style=flat&labelColor=0d1117"></a>
   <img alt="Rust 1.88+" src="https://img.shields.io/badge/rust-1.88%2B-8b9bb4?style=flat&labelColor=0d1117">
   <img alt="Platforms" src="https://img.shields.io/badge/platforms-linux%20%C2%B7%20macos%20%C2%B7%20windows-8b9bb4?style=flat&labelColor=0d1117">
-  <img alt="Harnesses" src="https://img.shields.io/badge/harnesses-claude%20%C2%B7%20codex%20%C2%B7%20cursor-8b9bb4?style=flat&labelColor=0d1117">
+  <img alt="Harnesses" src="https://img.shields.io/badge/harnesses-claude%20%C2%B7%20codex%20%C2%B7%20antigravity%20%C2%B7%20cursor-8b9bb4?style=flat&labelColor=0d1117">
   <a href="#the-standard-this-implements"><img alt="Implements APS-V1-0004" src="https://img.shields.io/badge/implements-APS--V1--0004-2dd4a7?style=flat&labelColor=0d1117"></a>
 </p>
 
@@ -158,6 +158,16 @@ apss-session-exporter --loop
 Or drive it from cron, a systemd timer, or a launchd agent. It holds no state
 between runs beyond its own state file, so a repeated invocation is always safe.
 
+A sweep reads only what changed since the last one: transcripts are
+fingerprinted from file metadata (and, for Cursor, inside SQLite) before any is
+read, and an unchanged Cursor database is not opened at all. A no-change sweep
+takes well under a second. On macOS, prefer a launchd agent that runs a
+one-shot sweep on `StartInterval` with `KeepAlive` false over a resident
+`--loop`: the process exits between sweeps, so it holds no memory while idle.
+[`scripts/install.sh`](#install) sets exactly that up (and a `systemd --user`
+unit on Linux); see [the quick start](docs/runbooks/quick-start.md#6-keep-it-running) for the
+plist.
+
 ### Bring a session back
 
 ```bash
@@ -173,6 +183,7 @@ can resume it.
 | --- | --- | --- | --- |
 | Claude Code | `claude-jsonl-v1` | `~/.claude/projects` | `CLAUDE_PROJECTS_ROOT` |
 | Codex | `codex-turns-v1` | `~/.codex/sessions` | `CODEX_SESSIONS_ROOT` |
+| Antigravity (`agy` CLI, App, IDE) | `antigravity-transcript-jsonl` | `~/.gemini` (holds `antigravity-cli/`, `antigravity/`, `antigravity-ide/`, each with `brain/`) | `ANTIGRAVITY_ROOT` (the dir holding the surface dirs, not a `brain` dir) |
 | Cursor | SQLite state db | Cursor's state database | `CURSOR_STATE_DB` |
 
 Adding one is meant to be a small, contained change - one module, registered.
@@ -196,13 +207,48 @@ list is a product decision rather than a build detail.
 
 ## Install
 
-**From a release** - download the binary for your platform, then verify before
-trusting it:
+**As a background service (macOS or Linux)** - one command, pinned to a
+release. Available from v0.7.0:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/AgentParadise/agentic-session-exporter/v0.7.0/scripts/install.sh \
+  | SESSION_STORE_URL=http://store.example:18090 SESSIONS_WRITE_TOKEN=... bash
+```
+
+It needs [`cosign`](https://docs.sigstore.dev/cosign/system_config/installation/)
+on the host: it verifies the cosign signature over the release's `SHA256SUMS`
+and refuses to install when it cannot (set `EXPORTER_ALLOW_UNSIGNED=1` to rely
+on checksums alone, which is also the only way to install a release before
+v0.7.0). It then checks the asset for the host against `SHA256SUMS`, installs `apss-session-exporter` and `apss-session-reconstitute` into
+`~/.local/bin`, writes the configuration to a 0600 env file
+(`~/.config/seshmagic-session-store/exporter.env`), and starts one service for
+every source: a launchd agent running a one-shot sweep every
+`EXPORTER_INTERVAL` seconds on macOS, a `systemd --user` unit running `--loop`
+on Linux.
+
+Re-running it is an in-place upgrade. Values already in the env file are kept
+unless you set them again, the state file is never touched, and the existing
+service is replaced rather than joined by a second one. If it finds another unit
+already running an exporter it stops and says so instead of starting a
+duplicate.
+
+```bash
+bash install.sh --dry-run      # verify the download, print every file it would write
+bash install.sh --uninstall    # remove the service; PURGE=1 also removes env file and logs
+~/.config/seshmagic-session-store/SeshMagicSessionExporter.sh --health
+```
+
+The header of [`scripts/install.sh`](scripts/install.sh) lists every setting.
+
+**From a release, by hand** - download the binary for your platform, then
+verify before trusting it:
 
 ```bash
 # One manifest covers every asset; one signature covers the manifest.
-cosign verify-blob --signature SHA256SUMS.sig \
-  --certificate-identity-regexp 'https://github.com/AgentParadise/agentic-session-exporter/.*' \
+# The bundle is published from v0.7.0; earlier releases carry a bare
+# SHA256SUMS.sig that cannot be verified without its certificate.
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity-regexp '^https://github.com/AgentParadise/agentic-session-exporter/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   SHA256SUMS
 sha256sum --check SHA256SUMS --ignore-missing

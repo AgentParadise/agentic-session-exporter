@@ -4,7 +4,8 @@
 //!   (default)          one capture sweep, then exit.
 //!   --loop SECONDS     run forever, sweeping every SECONDS (the daemon mode).
 //!   --health           report the age of the last successful sweep and exit.
-//!   --dry-run          discover + count only; no network, no state writes.
+//!   --dry-run          discover + count only, one transcript in memory at a
+//!                      time; no network, no state writes.
 //!   --ignore-state     do not read the state file; re-send everything found.
 //!   --cursor-limit N   cap the run to the newest N Cursor threads (alias
 //!                      --limit N). Mainly for a fast bounded test against a
@@ -17,7 +18,7 @@
 //! capture sweep with real network uploads.
 //!
 //! Config comes from the environment (see `config::Config`). The daemon reads it
-//! from a 0600 env file installed by `just install-exporter`. `--version` and
+//! from a 0600 env file written by `scripts/install.sh`. `--version` and
 //! `--help` are answered before config is loaded, so an unconfigured host (a
 //! container whose SESSION_STORE_URL is not set yet) can still run a doctor
 //! check against the binary.
@@ -26,7 +27,6 @@ use std::time::Duration;
 
 use agentic_session_exporter::{
     config::Config,
-    discover_all,
     health::{self, HealthStatus},
     run, RunSummary,
 };
@@ -242,12 +242,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Health => return run_health_check(&cfg),
         Command::DryRun => {
-            let found = discover_all(&cfg)?;
+            let found = count_transcripts(&cfg)?;
             println!(
-                "dry-run: discovered {} transcript(s) under claude={} codex={} cursor={}",
-                found.len(),
+                "dry-run: discovered {} transcript(s) under claude={} codex={} antigravity={} cursor={}",
+                found,
                 cfg.claude_root.display(),
                 cfg.codex_root.display(),
+                cfg.antigravity_root.display(),
                 cfg.cursor_db
                     .as_ref()
                     .map(|p| p.display().to_string())
@@ -351,7 +352,7 @@ fn print_usage() {
         "\
 {bin} {version} (APS-V1-0004 SCS {SCS_VERSION})
 
-Capture client: discovers local Claude / Codex / Cursor transcripts and uploads
+Capture client: discovers local Claude / Codex / Antigravity / Cursor transcripts and uploads
 SCS envelopes to the session store's batch ingest endpoint.
 
 Usage: {bin} [OPTIONS]
@@ -624,6 +625,26 @@ fn parse_args(args: &[String]) -> Result<Invocation, ArgError> {
         json,
         ignore_state,
     })
+}
+
+/// Count the transcripts a sweep would discover, without holding them: each is
+/// read, parsed, counted and dropped before the next, so a dry run costs one
+/// transcript of memory rather than the corpus. The count is the one the
+/// collected discovery reported (every transcript that parses).
+fn count_transcripts(
+    cfg: &Config,
+) -> Result<usize, agentic_session_exporter::sources::SourceError> {
+    use agentic_session_exporter::sources::{Found, VisitError};
+    let mut found = 0usize;
+    agentic_session_exporter::visit_all(cfg, u64::MAX, &mut |item| {
+        found += usize::from(matches!(item, Found::Transcript(_)));
+        Ok::<(), std::convert::Infallible>(())
+    })
+    .map_err(|error| match error {
+        VisitError::Source(error) => error,
+        VisitError::Visitor(never) => match never {},
+    })?;
+    Ok(found)
 }
 
 /// True when every session the sweep found reached the store.
@@ -1008,6 +1029,7 @@ mod tests {
             origin_deployment: Some("syntropic137__development".to_string()),
             claude_root: std::path::PathBuf::from("/nonexistent/claude"),
             codex_root: std::path::PathBuf::from("/nonexistent/codex"),
+            antigravity_root: std::path::PathBuf::from("/nonexistent/gemini"),
             cursor_db: None,
             cursor_limit: None,
             state_file: std::path::PathBuf::from("/nonexistent/state.json"),
