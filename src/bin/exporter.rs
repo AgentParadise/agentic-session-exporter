@@ -244,10 +244,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::DryRun => {
             let found = count_transcripts(&cfg)?;
             println!(
-                "dry-run: discovered {} transcript(s) under claude={} codex={} cursor={}",
+                "dry-run: discovered {} transcript(s) under claude={} codex={} antigravity={} cursor={}",
                 found,
                 cfg.claude_root.display(),
                 cfg.codex_root.display(),
+                cfg.antigravity_root.display(),
                 cfg.cursor_db
                     .as_ref()
                     .map(|p| p.display().to_string())
@@ -351,7 +352,7 @@ fn print_usage() {
         "\
 {bin} {version} (APS-V1-0004 SCS {SCS_VERSION})
 
-Capture client: discovers local Claude / Codex / Cursor transcripts and uploads
+Capture client: discovers local Claude / Codex / Antigravity / Cursor transcripts and uploads
 SCS envelopes to the session store's batch ingest endpoint.
 
 Usage: {bin} [OPTIONS]
@@ -1028,6 +1029,7 @@ mod tests {
             origin_deployment: Some("syntropic137__development".to_string()),
             claude_root: std::path::PathBuf::from("/nonexistent/claude"),
             codex_root: std::path::PathBuf::from("/nonexistent/codex"),
+            antigravity_root: std::path::PathBuf::from("/nonexistent/gemini"),
             cursor_db: None,
             cursor_limit: None,
             state_file: std::path::PathBuf::from("/nonexistent/state.json"),

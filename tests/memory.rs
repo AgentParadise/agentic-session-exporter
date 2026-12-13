@@ -44,6 +44,7 @@ fn config(
         origin_deployment: None,
         claude_root: claude,
         codex_root: codex,
+        antigravity_root: root.join("gemini-absent"),
         cursor_db: cursor,
         cursor_limit: None,
         state_file: root.join("state.json"),

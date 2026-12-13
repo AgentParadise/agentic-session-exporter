@@ -10,7 +10,7 @@ apss-session-exporter --dry-run
 
 `discovered=0` means the transcripts are not where it looked. Check the harness
 table in the [README](../README.md) and set the relevant override
-(`CLAUDE_PROJECTS_ROOT`, `CODEX_SESSIONS_ROOT`, `CURSOR_STATE_DB`).
+(`CLAUDE_PROJECTS_ROOT`, `CODEX_SESSIONS_ROOT`, `ANTIGRAVITY_ROOT`, `CURSOR_STATE_DB`).
 
 Inside a container this is the usual culprit: the agent's home directory is
 often not the one the exporter runs under.
