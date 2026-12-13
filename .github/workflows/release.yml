@@ -59,12 +59,12 @@ jobs:
             runs-on: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
           - platform: darwin-arm64
-            runs-on: macos-14
+            runs-on: macos-15
             target: aarch64-apple-darwin
           # See ci.yml: macos-13 is retiring and starves. Cross-compiled from
           # Apple Silicon, which the Apple toolchain supports natively.
           - platform: darwin-amd64
-            runs-on: macos-14
+            runs-on: macos-15
             target: x86_64-apple-darwin
           - platform: windows-amd64
             runs-on: windows-latest
