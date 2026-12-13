@@ -5,7 +5,7 @@ Status: design, 2026-12-13. Implemented on branch `feat/agy-capture`.
 ## Goal
 
 Capture every Antigravity session transcript (Google's Gemini agent: the `agy`
-CLI and the Antigravity IDE app) on every host, exactly once per content
+CLI, the Antigravity App, and the standalone Antigravity IDE) on every host, exactly once per content
 change, with the bytes preserved verbatim, using the same cheap scan-then-load
 pattern the other harnesses use. Transcripts only: nothing else under
 `~/.gemini` is read.
@@ -14,7 +14,7 @@ pattern the other harnesses use. Transcripts only: nothing else under
 
 | Field | Value | Why |
 | --- | --- | --- |
-| `agent` | `Antigravity` | One product, two surfaces (CLI, IDE) writing the same on-disk format. The surface is recorded in `metadata.source_path` (below). |
+| `agent` | `Antigravity` | One product, three surfaces (CLI, App, IDE) writing the same on-disk format. The surface is recorded in `metadata.source_path` (below). |
 | `source_format` | `antigravity-transcript-jsonl` | Follows the code's existing `<harness>-<artifact>-<serialization>` values (`claude-code-jsonl`, `codex-rollout-jsonl`, `cursor-state-vscdb`). One format for both surfaces: the line schema is identical. |
 | `session_id` | the brain directory name, a UUID | It is the conversation id: `agy --conversation <id>` resumes it, `conversations/<id>.db` holds its state, and a parent's `.system_generated/subagents/<id>.json` names it. UUIDv4, so it does not collide with Claude/Codex ids or across hosts. Directories whose name is not a UUID are skipped (for example `tempmediaStorage`). |
 | `parent_session_id` | not set | Subagent conversations are separate brain dirs and are captured as their own sessions. Linking them needs the parent's `.system_generated/subagents/` listing; deferred (see Risks). |
@@ -26,7 +26,8 @@ paths are candidates, at fixed depth, with no recursion:
 
 ```
 <root>/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript_full.jsonl   (CLI)
-<root>/antigravity/brain/<uuid>/.system_generated/logs/transcript_full.jsonl       (IDE app)
+<root>/antigravity/brain/<uuid>/.system_generated/logs/transcript_full.jsonl       (App)
+<root>/antigravity-ide/brain/<uuid>/.system_generated/logs/transcript_full.jsonl   (standalone IDE)
 ```
 
 The candidate must be a regular file (checked with `symlink_metadata`, so a
@@ -38,7 +39,7 @@ one-variable change: point it at an extracted copy of `~/.gemini`.
 
 Observed layouts (2026-12-13, all read-only):
 
-| Host | agy | CLI sessions | IDE sessions | Notes |
+| Host | agy | CLI sessions | App sessions | Notes |
 | --- | --- | --- | --- | --- |
 | MacBook (darwin arm64) | 1.5.30 | 460 dirs, 459 with `transcript_full.jsonl` | 3 dirs, 2 with it | the dirs without it hold only `.user_uploaded` or are `tempmediaStorage` |
 | tower (Linux x86_64) | 1.5.30 | 311, all with it | none | same layout, `chunks/` present |
@@ -72,13 +73,18 @@ no content printed):
   anywhere on disk. Accepted loss: ingesting `transcript.jsonl` would double
   storage for 2 truncated rows, and it is not the harness's full record.
 
+No host here has `antigravity-ide/`. It is scanned because Google's hooks
+docs name `~/.gemini/antigravity-ide` as the standalone IDE's app data dir,
+with the same `brain/<conversationId>/.system_generated/logs/` layout; a
+missing surface dir is skipped.
+
 ## Fingerprint and load
 
 Same as Claude/Codex: the scan stats each candidate and records
 `<mtime_secs>:<size>`; a candidate whose fingerprint matches state is skipped
 without being read. Only changed files are read and parsed, one at a time,
 and the fingerprint marked is the one taken at read time. State keys are the
-absolute transcript path, so CLI and IDE never share a key.
+absolute transcript path, so surfaces never share a key.
 
 The transcript is append-only while the session runs (rows also appear with
 `status: RUNNING` and are later re-appended as `DONE` with the same
@@ -137,7 +143,7 @@ and searchable but not reconstitutable. No version bump (spec 8.2).
 
 The raw backup is `tower:~/backups/macbook-agy/macbook-agy-transcripts-20261213.tar.gz`
 (+ `.sha256`): every `.system_generated/logs` plus `projects.json`/`history`,
-461 transcripts (459 CLI, 2 IDE).
+461 transcripts (459 CLI, 2 App).
 
 1. Copy the tarball and checksum to the new machine; `shasum -a 256 -c`.
 2. Extract into an empty dir, for example `~/agy-backfill/gemini`.
@@ -162,7 +168,7 @@ The raw backup is `tower:~/backups/macbook-agy/macbook-agy-transcripts-20261213.
    under the old host name. So point it at an empty DB first:
    `sqlite3 ~/agy-backfill/empty.vscdb 'CREATE TABLE cursorDiskKV (key TEXT UNIQUE, value BLOB)'`.
 4. Reconcile before deleting anything. The first run must exit 0 and its JSON
-   must show `discovered` 461 (459 CLI + 2 IDE, the count of
+   must show `discovered` 461 (459 CLI + 2 App, the count of
    `transcript_full.jsonl` in the tarball, excluding `._*`) with
    `accepted + duplicate` 461 and `rejected`, `failed`, `skipped_oversize`,
    `unconfirmed` all 0. "0 uploads on a re-run" alone would also pass for a
@@ -180,7 +186,7 @@ duplicate, not a new row.
 ## Risks
 
 - **Two rows exist only truncated** (above). Accepted.
-- **Same UUID in both surfaces**: not observed (0 overlap locally). If it ever
+- **Same UUID in two surfaces**: not observed (0 overlap locally). If it ever
   happens, both upload under one `session_id` and the store keeps whichever
   arrived last. Would need surface-prefixed ids; not worth the identity change
   today.
@@ -230,3 +236,16 @@ duplicate, not a new row.
 | 9 | Duplicate re-send does not re-project, so deploy order matters | Adopted: store before exporter. |
 | 10 | Parser materialized all rows | Fixed: streaming line walk. |
 | 11 | Subagent path wording; backup lacks subagents | Fixed wording; noted the backup gap. |
+
+## PR review (Codex gpt-6.2-sol, pass 1)
+
+Exporter: added the `antigravity-ide` surface (raised on the APSS PR). Not
+changed, with reasons: root/surface symlinks and the scan-to-read race (same
+threat model as above: a writer of `~/.gemini` already controls the
+transcripts); same-UUID across surfaces (not observed, risk above);
+permission errors counted as skips, unbounded load before the envelope cap,
+relative roots in state keys, and hardwired harness wiring (all pre-existing
+behaviour shared with the Claude/Codex harnesses, not introduced here);
+version bump (release is a separate step); fake-store request bytes
+(content sent is covered by the scan/load raw-equality tests and the
+real-data run).

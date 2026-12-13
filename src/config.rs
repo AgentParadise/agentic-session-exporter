@@ -35,8 +35,8 @@ pub struct Config {
     pub claude_root: PathBuf,
     /// Codex sessions root. Defaults to `~/.codex/sessions`.
     pub codex_root: PathBuf,
-    /// Antigravity root: the dir holding `antigravity-cli/brain` and
-    /// `antigravity/brain`. Defaults to `~/.gemini`. Set via
+    /// Antigravity root: the dir holding `antigravity-cli/brain`,
+    /// `antigravity/brain` and `antigravity-ide/brain`. Defaults to `~/.gemini`. Set via
     /// `ANTIGRAVITY_ROOT`, for example to an extracted backup of `~/.gemini`.
     pub antigravity_root: PathBuf,
     /// Cursor state DB path (macOS default). Read-only if present.

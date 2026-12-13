@@ -224,7 +224,7 @@ pub const ANTIGRAVITY_SOURCE_FORMAT: &str = "antigravity-transcript-jsonl";
 ///
 /// `session_id` is the brain directory name (the conversation id the harness
 /// resumes by); `source_path` is the transcript's path relative to the
-/// Antigravity root, which records the surface (CLI or IDE) that wrote it.
+/// Antigravity root, which records the surface (CLI, App or IDE) that wrote it.
 ///
 /// Rows carry no working directory, so `cwd` / `repo` / `project` stay unset.
 /// Timestamps are the min and max `created_at`, since rows are appended in

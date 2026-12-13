@@ -445,8 +445,10 @@ fn scan_files(
 }
 
 /// The Antigravity surfaces under the root (normally `~/.gemini`): the `agy`
-/// CLI and the IDE app write the same layout under different directories.
-pub const ANTIGRAVITY_SURFACES: [&str; 2] = ["antigravity-cli", "antigravity"];
+/// CLI, the Antigravity App, and the standalone Antigravity IDE write the same
+/// layout under different directories (Google's hooks docs name each as that
+/// surface's app data dir).
+pub const ANTIGRAVITY_SURFACES: [&str; 3] = ["antigravity-cli", "antigravity", "antigravity-ide"];
 
 /// Where a session's transcript sits inside its brain directory. Only this file
 /// is read: `transcript.jsonl` is a truncated view of it, `chunks/` a byte-split
@@ -1216,7 +1218,8 @@ mod tests {
 
     const AGY_FIXTURE: &str = include_str!("../tests/fixtures/antigravity/transcript_full.jsonl");
     const AGY_CLI: &str = "0d4f2a7e-1c3b-4e5f-8a9b-0c1d2e3f4a5b";
-    const AGY_IDE: &str = "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b";
+    const AGY_APP: &str = "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b";
+    const AGY_IDE: &str = "5a5a5a5a-5a4f-4e3d-8c2b-1a0f9e8d7c6b";
 
     fn agy_logs(root: &Path, surface: &str, id: &str) -> PathBuf {
         root.join(surface)
@@ -1226,7 +1229,7 @@ mod tests {
             .join("logs")
     }
 
-    /// A real-shaped `~/.gemini`: one CLI and one IDE session, plus everything
+    /// A real-shaped `~/.gemini`: one session per surface, plus everything
     /// the scan must ignore.
     fn agy_tree(root: &Path) {
         let cli = agy_logs(root, "antigravity-cli", AGY_CLI);
@@ -1243,7 +1246,11 @@ mod tests {
         write(&session.join("scratch/transcript_full.jsonl"), AGY_FIXTURE);
         write(&session.join(".user_uploaded/a.txt"), "x");
         write(
-            &agy_logs(root, "antigravity", AGY_IDE).join("transcript_full.jsonl"),
+            &agy_logs(root, "antigravity", AGY_APP).join("transcript_full.jsonl"),
+            AGY_FIXTURE,
+        );
+        write(
+            &agy_logs(root, "antigravity-ide", AGY_IDE).join("transcript_full.jsonl"),
             AGY_FIXTURE,
         );
         // Not a session: a non-UUID dir with the same layout, a session dir
@@ -1274,11 +1281,11 @@ mod tests {
             got,
             vec![
                 (
-                    agy_logs(&root, "antigravity", AGY_IDE).join("transcript_full.jsonl"),
+                    agy_logs(&root, "antigravity", AGY_APP).join("transcript_full.jsonl"),
                     SourceKind::Antigravity {
-                        session_id: AGY_IDE.into(),
+                        session_id: AGY_APP.into(),
                         source_path: format!(
-                            "antigravity/brain/{AGY_IDE}/.system_generated/logs/transcript_full.jsonl"
+                            "antigravity/brain/{AGY_APP}/.system_generated/logs/transcript_full.jsonl"
                         ),
                     }
                 ),
@@ -1288,6 +1295,15 @@ mod tests {
                         session_id: AGY_CLI.into(),
                         source_path: format!(
                             "antigravity-cli/brain/{AGY_CLI}/.system_generated/logs/transcript_full.jsonl"
+                        ),
+                    }
+                ),
+                (
+                    agy_logs(&root, "antigravity-ide", AGY_IDE).join("transcript_full.jsonl"),
+                    SourceKind::Antigravity {
+                        session_id: AGY_IDE.into(),
+                        source_path: format!(
+                            "antigravity-ide/brain/{AGY_IDE}/.system_generated/logs/transcript_full.jsonl"
                         ),
                     }
                 ),
@@ -1303,7 +1319,7 @@ mod tests {
             discovered(discover_antigravity(&root, &origin()).unwrap())
         );
         let found = discover_antigravity(&root, &origin()).unwrap();
-        assert_eq!(found.len(), 2);
+        assert_eq!(found.len(), 3);
         for d in &found {
             let e = &d.envelope;
             assert_eq!(e.agent, "Antigravity");
@@ -1346,7 +1362,7 @@ mod tests {
         // A symlinked brain dir.
         let other_brain = tmp.path().join("other-brain");
         std::fs::create_dir_all(&other_brain).unwrap();
-        symlink(&real, other_brain.join(AGY_IDE)).unwrap();
+        symlink(&real, other_brain.join(AGY_APP)).unwrap();
         std::fs::create_dir_all(root.join("antigravity")).unwrap();
         symlink(&other_brain, root.join("antigravity/brain")).unwrap();
         assert!(scan_antigravity(&root).unwrap().is_empty());

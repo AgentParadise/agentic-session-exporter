@@ -104,7 +104,7 @@ parser without a real transcript behind it is an assumption.
 | --- | --- | --- | --- |
 | Claude Code | `claude-jsonl-v1` | `~/.claude/projects` | `CLAUDE_PROJECTS_ROOT` |
 | Codex | `codex-turns-v1` | `~/.codex/sessions` | `CODEX_SESSIONS_ROOT` |
-| Antigravity (`agy` CLI + IDE) | `antigravity-transcript-jsonl` | `~/.gemini` (`antigravity-cli/brain`, `antigravity/brain`) | `ANTIGRAVITY_ROOT` |
+| Antigravity (`agy` CLI, App, IDE) | `antigravity-transcript-jsonl` | `~/.gemini/{antigravity-cli,antigravity,antigravity-ide}/brain` | `ANTIGRAVITY_ROOT` |
 | Cursor | (SQLite state db) | Cursor state database | `CURSOR_STATE_DB` |
 
 ## 7. Never lose or leak a session
