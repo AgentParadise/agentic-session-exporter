@@ -151,10 +151,29 @@ jobs:
           done
           ./scripts/assert-linux-portable.sh "${args[@]}"
 
+  # The installer is what most machines run first, and it edits services and
+  # writes a credential file, so it gets its own black-box suite on both
+  # platforms it supports. macOS runners ship bash 3.2, which is the point.
+  installer:
+    name: Installer (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-14]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shellcheck
+        if: runner.os == 'Linux'
+        run: shellcheck scripts/install.sh scripts/install_test.sh
+      - name: Installer tests
+        run: /bin/bash scripts/install_test.sh
+
   ci-success:
     name: CI Success
     if: always()
-    needs: [test, lint, no-store-dependency, cross-build]
+    needs: [test, lint, no-store-dependency, cross-build, installer]
     runs-on: ubuntu-latest
     steps:
       - name: Fail if any job did not succeed

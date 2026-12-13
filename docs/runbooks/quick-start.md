@@ -105,6 +105,11 @@ apss-session-exporter --loop
 Or drive it from cron, a systemd timer, or a launchd agent - the binary does not
 care, and a one-shot invocation is always safe to repeat.
 
+The shortest path is the installer, which sets up the service below (or a
+`systemd --user` unit on Linux) and verifies the download first; see
+[Install](../../README.md#install). The rest of this step is what it does, for
+anyone wiring it by hand.
+
 On macOS, a launchd agent that starts a one-shot sweep every few minutes is the
 better fit than `--loop`: the process exits between sweeps, so it returns all
 of its memory while idle, and a sweep that finds nothing changed takes well

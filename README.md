@@ -164,7 +164,8 @@ read, and an unchanged Cursor database is not opened at all. A no-change sweep
 takes well under a second. On macOS, prefer a launchd agent that runs a
 one-shot sweep on `StartInterval` with `KeepAlive` false over a resident
 `--loop`: the process exits between sweeps, so it holds no memory while idle.
-See [the quick start](docs/runbooks/quick-start.md#6-keep-it-running) for the
+[`scripts/install.sh`](#install) sets exactly that up (and a `systemd --user`
+unit on Linux); see [the quick start](docs/runbooks/quick-start.md#6-keep-it-running) for the
 plist.
 
 ### Bring a session back
@@ -205,13 +206,46 @@ list is a product decision rather than a build detail.
 
 ## Install
 
-**From a release** - download the binary for your platform, then verify before
-trusting it:
+**As a background service (macOS or Linux)** - one command, pinned to a
+release. Available from v0.7.0:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/AgentParadise/agentic-session-exporter/v0.7.0/scripts/install.sh \
+  | SESSION_STORE_URL=http://store.example:18090 SESSIONS_WRITE_TOKEN=... bash
+```
+
+It downloads the release asset for the host, checks it against `SHA256SUMS`,
+verifies the cosign signature over `SHA256SUMS` when `cosign` is installed,
+installs `apss-session-exporter` and `apss-session-reconstitute` into
+`~/.local/bin`, writes the configuration to a 0600 env file
+(`~/.config/seshmagic-session-store/exporter.env`), and starts one service for
+every source: a launchd agent running a one-shot sweep every
+`EXPORTER_INTERVAL` seconds on macOS, a `systemd --user` unit running `--loop`
+on Linux.
+
+Re-running it is an in-place upgrade. Values already in the env file are kept
+unless you set them again, the state file is never touched, and the existing
+service is replaced rather than joined by a second one. If it finds another unit
+already running an exporter it stops and says so instead of starting a
+duplicate.
+
+```bash
+bash install.sh --dry-run      # verify the download, print every file it would write
+bash install.sh --uninstall    # remove the service; PURGE=1 also removes env file and logs
+~/.config/seshmagic-session-store/SeshMagicSessionExporter.sh --health
+```
+
+The header of [`scripts/install.sh`](scripts/install.sh) lists every setting.
+
+**From a release, by hand** - download the binary for your platform, then
+verify before trusting it:
 
 ```bash
 # One manifest covers every asset; one signature covers the manifest.
-cosign verify-blob --signature SHA256SUMS.sig \
-  --certificate-identity-regexp 'https://github.com/AgentParadise/agentic-session-exporter/.*' \
+# The bundle is published from v0.7.0; earlier releases carry a bare
+# SHA256SUMS.sig that cannot be verified without its certificate.
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity-regexp '^https://github.com/AgentParadise/agentic-session-exporter/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   SHA256SUMS
 sha256sum --check SHA256SUMS --ignore-missing
